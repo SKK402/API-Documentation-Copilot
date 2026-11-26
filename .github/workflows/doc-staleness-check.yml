@@ -1,0 +1,73 @@
+name: Documentation Staleness & PR Verification
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "**.py"
+  push:
+    branches: [main, develop]
+    paths:
+      - "**.py"
+
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
+jobs:
+  verify-documentation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install tree-sitter==0.21.3 tree-sitter-python==0.21.0 requests
+
+      - name: Get changed Python files
+        id: changed-files
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git diff --name-only origin/${{ github.base_ref }}...HEAD -- "*.py" > changed_files.txt
+          else
+            git diff --name-only ${{ github.event.before || 'HEAD~1' }} HEAD -- "*.py" > changed_files.txt || echo "" > changed_files.txt
+          fi
+          echo "Changed files count: $(wc -l < changed_files.txt)"
+
+      - name: Run PR documentation verification
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          API_COPILOT_URL: ${{ vars.API_COPILOT_URL }}
+          API_COPILOT_TOKEN: ${{ secrets.API_COPILOT_TOKEN }}
+          REPOSITORY_ID: ${{ vars.REPOSITORY_ID }}
+          BLOCKING: ${{ vars.DOC_CHECK_BLOCKING || 'false' }}
+          FAIL_ON_MISSING: ${{ vars.FAIL_ON_MISSING || 'true' }}
+          FAIL_ON_STALE: ${{ vars.FAIL_ON_STALE || 'true' }}
+          FAIL_ON_LOW_CONFIDENCE: ${{ vars.FAIL_ON_LOW_CONFIDENCE || 'true' }}
+          FAIL_ON_UNSUPPORTED_CLAIMS: ${{ vars.FAIL_ON_UNSUPPORTED_CLAIMS || 'true' }}
+        run: |
+          PYTHONPATH=backend python .github/scripts/check_staleness.py changed_files.txt \
+            --repo "${{ github.repository }}" \
+            --pr "${{ github.event.pull_request.number }}" \
+            --sha "${{ github.event.pull_request.head.sha || github.sha }}" \
+            --base-ref "${{ github.base_ref || 'main' }}" \
+            --output staleness_report.json \
+            --comment-output pr_comment.md \
+            --post-comment \
+            --set-status
+
+      - name: Upload verification report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: doc-verification-report
+          path: |
+            staleness_report.json
+            pr_comment.md

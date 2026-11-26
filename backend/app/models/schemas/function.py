@@ -1,0 +1,49 @@
+from pydantic import BaseModel
+from typing import Optional, List
+from datetime import datetime
+import uuid
+from app.models.orm.function import FunctionStatus
+
+
+class ParameterSchema(BaseModel):
+    name: str
+    type_annotation: Optional[str] = None
+    default_value: Optional[str] = None
+    is_positional_only: bool = False
+    is_keyword_only: bool = False
+
+
+class FunctionOut(BaseModel):
+    id: uuid.UUID
+    repository_id: uuid.UUID
+    name: str
+    file_path: str
+    class_name: Optional[str]
+    signature_hash: str
+    parameters: List[dict]
+    return_type: Optional[str]
+    existing_docstring: Optional[str]
+    decorators: List[str]
+    line_start: int
+    line_end: int
+    is_async: bool
+    is_method: bool
+    source_snippet: Optional[str]
+    status: FunctionStatus
+    approved_at: Optional[datetime]
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class FunctionStatusPatch(BaseModel):
+    status: FunctionStatus
+
+
+class FunctionListResponse(BaseModel):
+    items: List[FunctionOut]
+    total: int
+    page: int
+    page_size: int
+
