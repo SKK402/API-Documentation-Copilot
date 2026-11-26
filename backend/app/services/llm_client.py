@@ -478,14 +478,21 @@ class LLMClient:
                     await asyncio.sleep(backoff_delay)
                     backoff_delay *= 2.0
 
-            except LLMTimeoutError:
-                # Timeouts are not indefinitely retried unless retries remaining
-                retries += 1
-                if retries > self.max_retries:
-                    logger.error(f"LLM request timed out after {call_timeout}s across {retries} attempts.")
-                    raise
-                logger.warning(f"LLM request timed out. Retrying attempt {retries}/{self.max_retries}...")
-                await asyncio.sleep(min(0.5, self.initial_backoff))
 
-            except Exception:
-                raise
+                except LLMTimeoutError:
+                    # Timeouts are not indefinitely retried unless retries remaining
+                    retries += 1
+                    if retries > self.max_retries:
+                        logger.error(
+                            f"LLM request timed out after {call_timeout}s across {retries} attempts."
+                        )
+                        raise
+
+                    logger.warning(
+                        f"LLM request timed out. Retrying attempt {retries}/{self.max_retries}..."
+                    )
+                    await asyncio.sleep(min(0.5, self.initial_backoff))
+
+                except Exception:
+                    raise
+
