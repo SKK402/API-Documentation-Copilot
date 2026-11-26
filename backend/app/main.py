@@ -28,29 +28,6 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             logger.warning("ChromaDB pre-initialization warning", error=str(exc))
 
-        try:
-            # Ensure default system user exists
-            import uuid
-            from app.db.session import AsyncSessionLocal
-            from app.db.repositories.user_repo import UserRepository
-            from app.models.orm.user import UserRole
-            from app.core.security import get_password_hash
-
-            async with AsyncSessionLocal() as session:
-                user_repo = UserRepository(session)
-                system_user = await user_repo.get_by_id("00000000-0000-0000-0000-000000000001")
-                if not system_user:
-                    await user_repo.create(
-                        email="system@api-copilot.internal",
-                        hashed_password=get_password_hash("system-admin-default-pass"),
-                        full_name="System Administrator",
-                        role=UserRole.ADMIN,
-                        user_id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
-                    )
-                    await session.commit()
-        except Exception as exc:
-            logger.debug(f"System user bootstrap notice: {exc}")
-
     yield
 
     # Shutdown
