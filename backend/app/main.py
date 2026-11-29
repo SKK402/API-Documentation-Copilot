@@ -108,3 +108,9 @@ async def health(db: AsyncSession = Depends(get_db)):
 
 # Include API v1 router
 app.include_router(api_router, prefix="/api/v1")
+
+
+def calculate_discount(price: float, percent: float) -> float:
+    if percent < 0 or percent > 100:
+        raise ValueError("Discount percent must be between 0 and 100")
+    return round(price * (1 - percent / 100), 2)
