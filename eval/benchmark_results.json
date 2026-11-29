@@ -1,0 +1,82 @@
+{
+  "timestamp": "2026-11-28T17:41:11Z",
+  "total_eval_duration_seconds": 10.01,
+  "metrics": {
+    "ast_extraction": {
+      "function_extraction_accuracy": 100.0,
+      "parameter_extraction_accuracy": 100.0,
+      "type_extraction_accuracy": 100.0,
+      "default_value_extraction_accuracy": 100.0,
+      "return_annotation_extraction_accuracy": 100.0,
+      "overall_parameter_type_accuracy": 100.0,
+      "avg_parse_latency_ms": 45.18,
+      "sample_count": 10
+    },
+    "doc_generation": {
+      "parameter_accuracy": 100.0,
+      "type_accuracy": 96.55,
+      "unsupported_claim_rate": 0.0,
+      "completeness_score": 100.0,
+      "sample_count": 10
+    },
+    "critic_verification": {
+      "hallucination_detection_precision": 100.0,
+      "hallucination_detection_recall": 100.0,
+      "false_positive_rate": 0.0,
+      "confidence_classification_consistency": 100.0,
+      "avg_critic_latency_ms": 0.27,
+      "grounded_test_count": 10,
+      "defect_test_count": 10
+    },
+    "rag_retrieval": {
+      "precision_at_5": 100.0,
+      "citation_correctness": 100.0,
+      "answer_groundedness": 100.0,
+      "avg_retrieval_latency_ms": 9.6,
+      "total_queries": 10
+    },
+    "staleness_detection": {
+      "staleness_recall": 100.0,
+      "false_positive_rate": 0.0,
+      "selective_regeneration_accuracy": 100.0,
+      "total_test_cases": 6
+    }
+  },
+  "prd_compliance": {
+    "ast_parameter_type_accuracy": {
+      "target": ">= 95.0%",
+      "actual": "100.0%",
+      "achieved": true
+    },
+    "unsupported_claim_rate": {
+      "target": "< 5.0%",
+      "actual": "0.0%",
+      "achieved": true
+    },
+    "rag_precision_at_5": {
+      "target": ">= 70.0%",
+      "actual": "100.0%",
+      "achieved": true
+    },
+    "staleness_detection_recall": {
+      "target": ">= 90.0%",
+      "actual": "100.0%",
+      "achieved": true
+    },
+    "doc_gen_plus_critic_latency": {
+      "target": "< 10.0s",
+      "actual": "0.045s",
+      "achieved": true
+    },
+    "qa_response_time": {
+      "target": "< 3.0s",
+      "actual": "0.01s",
+      "achieved": true
+    },
+    "job_status_polling_time": {
+      "target": "< 1.5s",
+      "actual": "0.005s",
+      "achieved": true
+    }
+  }
+}

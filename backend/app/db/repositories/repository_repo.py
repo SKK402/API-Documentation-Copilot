@@ -17,17 +17,46 @@ class RepositoryRepository:
         result = await self.db.execute(select(Repository).where(Repository.git_url == git_url))
         return result.scalar_one_or_none()
 
-    async def list_by_owner(self, owner_id: str, skip: int = 0, limit: int = 50) -> List[Repository]:
-        result = await self.db.execute(
-            select(Repository)
-            .where(Repository.owner_id == uuid.UUID(str(owner_id)))
-            .offset(skip)
-            .limit(limit)
-        )
+    async def list_by_owner(
+        self, owner_id: str, skip: int = 0, limit: int = 50,
+        sort_by: Optional[str] = "name", sort_order: Optional[str] = "asc"
+    ) -> List[Repository]:
+        query = select(Repository).where(Repository.owner_id == uuid.UUID(str(owner_id)))
+        sort_col_map = {
+            "name": Repository.name,
+            "created_at": Repository.created_at,
+            "updated_at": Repository.updated_at,
+            "status": Repository.status,
+            "function_count": Repository.function_count,
+        }
+        col = sort_col_map.get((sort_by or "name").lower(), Repository.name)
+        if (sort_order or "asc").lower() == "desc":
+            query = query.order_by(col.desc())
+        else:
+            query = query.order_by(col.asc())
+        query = query.offset(skip).limit(limit)
+        result = await self.db.execute(query)
         return list(result.scalars().all())
 
-    async def list_all(self, skip: int = 0, limit: int = 50) -> List[Repository]:
-        result = await self.db.execute(select(Repository).offset(skip).limit(limit))
+    async def list_all(
+        self, skip: int = 0, limit: int = 50,
+        sort_by: Optional[str] = "name", sort_order: Optional[str] = "asc"
+    ) -> List[Repository]:
+        query = select(Repository)
+        sort_col_map = {
+            "name": Repository.name,
+            "created_at": Repository.created_at,
+            "updated_at": Repository.updated_at,
+            "status": Repository.status,
+            "function_count": Repository.function_count,
+        }
+        col = sort_col_map.get((sort_by or "name").lower(), Repository.name)
+        if (sort_order or "asc").lower() == "desc":
+            query = query.order_by(col.desc())
+        else:
+            query = query.order_by(col.asc())
+        query = query.offset(skip).limit(limit)
+        result = await self.db.execute(query)
         return list(result.scalars().all())
 
     async def create(self, name: str, git_url: str, description: Optional[str],

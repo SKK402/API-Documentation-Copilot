@@ -51,12 +51,12 @@ export default function QAWorkspace() {
           fetchIndexStatus(initialId)
         }
       } catch (err) {
-        const demo = [{ id: '00000000-0000-0000-0000-000000000001', name: 'api-doc-copilot' }]
-        setRepositories(demo)
-        setSelectedRepoId(demo[0].id)
+        toast.error(err.response?.data?.detail || err.message || 'Failed to load repositories')
+        setRepositories([])
       }
     }
     loadRepos()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const handleRepoChange = (newRepoId) => {

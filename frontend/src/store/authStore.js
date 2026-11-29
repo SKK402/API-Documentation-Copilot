@@ -6,16 +6,33 @@ export const useAuthStore = create(
     (set) => ({
       user: null,
       accessToken: null,
+      refreshToken: null,
       isAuthenticated: false,
 
-      setAuth: (user, token) => {
-        localStorage.setItem('access_token', token)
-        set({ user, accessToken: token, isAuthenticated: true })
+      setAuth: (user, accessToken, refreshToken = null) => {
+        localStorage.setItem('access_token', accessToken)
+        if (refreshToken) {
+          localStorage.setItem('refresh_token', refreshToken)
+        }
+        set({ user, accessToken, refreshToken, isAuthenticated: true })
+      },
+
+      setTokens: (accessToken, refreshToken = null) => {
+        localStorage.setItem('access_token', accessToken)
+        if (refreshToken) {
+          localStorage.setItem('refresh_token', refreshToken)
+        }
+        set((state) => ({
+          accessToken,
+          refreshToken: refreshToken || state.refreshToken,
+          isAuthenticated: true,
+        }))
       },
 
       logout: () => {
         localStorage.removeItem('access_token')
-        set({ user: null, accessToken: null, isAuthenticated: false })
+        localStorage.removeItem('refresh_token')
+        set({ user: null, accessToken: null, refreshToken: null, isAuthenticated: false })
       },
     }),
     {
@@ -23,6 +40,7 @@ export const useAuthStore = create(
       partialize: (state) => ({
         user: state.user,
         accessToken: state.accessToken,
+        refreshToken: state.refreshToken,
         isAuthenticated: state.isAuthenticated,
       }),
     }

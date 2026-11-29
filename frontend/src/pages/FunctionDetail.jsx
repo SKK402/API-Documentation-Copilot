@@ -1,6 +1,22 @@
 import { useState, useEffect } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { ArrowLeft, CheckCircle2, RotateCw, ShieldCheck, Code, FileText, AlertTriangle, History, Check, X, ShieldAlert, ArrowRight, Download } from 'lucide-react'
+import {
+  ArrowLeft,
+  CheckCircle2,
+  RotateCw,
+  ShieldCheck,
+  Code,
+  FileText,
+  AlertTriangle,
+  History,
+  Check,
+  ShieldAlert,
+  Download,
+  ChevronDown,
+  ChevronRight,
+  List,
+  Terminal,
+} from 'lucide-react'
 import { useFunction } from '../hooks/useFunctions'
 import { useAuth } from '../hooks/useAuth'
 import { StalenessService, ExportService } from '../services/apiService'
@@ -10,13 +26,18 @@ import remarkGfm from 'remark-gfm'
 
 export default function FunctionDetail() {
   const { repoId, functionId } = useParams()
-  const { fn, loading, refetch, approveDoc, regenerateDoc } = useFunction(repoId, functionId)
+  const { fn, loading, error, refetch, approveDoc, regenerateDoc: _regenerateDoc } = useFunction(repoId, functionId)
   const { user } = useAuth()
   const [actionLoading, setActionLoading] = useState(false)
   const [history, setHistory] = useState([])
   const [showOverrideModal, setShowOverrideModal] = useState(false)
   const [showResolveModal, setShowResolveModal] = useState(false)
   const [justification, setJustification] = useState('')
+
+  // Section collapse states
+  const [collapseSource, setCollapseSource] = useState(false)
+  const [collapseFindings, setCollapseFindings] = useState(false)
+  const [collapseHistory, setCollapseHistory] = useState(false)
 
   useEffect(() => {
     async function fetchStalenessHistory() {
@@ -117,20 +138,33 @@ export default function FunctionDetail() {
     }
   }
 
+  const scrollToSection = (id) => {
+    const el = document.getElementById(id)
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }
+
   if (loading) {
     return (
-      <div className="flex justify-center items-center py-24 text-gray-500">
-        <RotateCw className="w-6 h-6 animate-spin text-indigo-500 mr-2" /> Loading function details...
+      <div className="flex flex-col justify-center items-center py-28 text-gray-500">
+        <RotateCw className="w-8 h-8 animate-spin text-indigo-500 mb-3" />
+        <span className="text-sm font-medium text-gray-300">Loading function documentation...</span>
       </div>
     )
   }
 
-  if (!fn) {
+  if (error || !fn) {
     return (
-      <div className="text-center py-20">
-        <p className="text-gray-400">Function not found.</p>
-        <Link to={`/repositories/${repoId}/functions`} className="mt-3 inline-block text-indigo-400 text-sm">
-          ← Back to functions
+      <div className="bg-gray-900 border border-gray-800 rounded-2xl p-12 text-center max-w-lg mx-auto my-12">
+        <AlertTriangle className="w-10 h-10 text-rose-400 mx-auto mb-3" />
+        <h3 className="text-base font-semibold text-white">Function Not Found</h3>
+        <p className="text-xs text-gray-400 mt-1 mb-4">{error || 'The requested function could not be found or loaded.'}</p>
+        <Link
+          to={`/repositories/${repoId}/functions`}
+          className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" /> Back to Functions
         </Link>
       </div>
     )
@@ -139,9 +173,20 @@ export default function FunctionDetail() {
   const isStale = fn.is_stale || fn.status === 'STALE'
   const isPrivileged = user?.role === 'TECH_LEAD' || user?.role === 'ADMIN'
 
+  const tocItems = [
+    { id: 'overview', label: 'Function Overview' },
+    { id: 'signature', label: 'AST Signature' },
+    { id: 'parameters', label: 'Parameters' },
+    { id: 'returns', label: 'Return Value' },
+    { id: 'documentation', label: 'Full Documentation' },
+    { id: 'critic-findings', label: 'Critic Findings' },
+    { id: 'source-code', label: 'Source Code' },
+    { id: 'history', label: 'History' },
+  ]
+
   return (
-    <div className="space-y-6 max-w-5xl">
-      {/* Header */}
+    <div className="space-y-6 max-w-7xl mx-auto">
+      {/* Header Bar */}
       <div>
         <Link
           to={`/repositories/${repoId}/functions`}
@@ -149,14 +194,15 @@ export default function FunctionDetail() {
         >
           <ArrowLeft className="w-3.5 h-3.5" /> Back to Functions
         </Link>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <h2 className="text-2xl font-bold font-mono text-white flex items-center gap-2">
-                <Code className="w-6 h-6 text-indigo-400" />
+                <Code className="w-6 h-6 text-indigo-400 shrink-0" />
                 {fn.class_name ? `${fn.class_name}.${fn.name}` : fn.name}
               </h2>
-              {/* Stale Documentation Badge */}
+
+              {/* Status Badge */}
               {isStale ? (
                 <span className="inline-flex items-center gap-1 px-3 py-1 text-xs rounded-full font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
                   <AlertTriangle className="w-3.5 h-3.5 text-amber-400" /> STALE DOCUMENTATION
@@ -178,13 +224,31 @@ export default function FunctionDetail() {
                   {fn.status}
                 </span>
               )}
+
+              {/* Critic Confidence Badge */}
+              {fn.confidence && (
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                    fn.confidence === 'HIGH'
+                      ? 'bg-emerald-950/40 text-emerald-300 border border-emerald-800/60'
+                      : fn.confidence === 'MEDIUM'
+                      ? 'bg-amber-950/40 text-amber-300 border border-amber-800/60'
+                      : 'bg-rose-950/40 text-rose-300 border border-rose-800/60'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Critic: {fn.confidence}
+                </span>
+              )}
             </div>
-            <p className="text-xs text-gray-500 mt-1 font-mono">
-              {fn.file_path} (Lines {fn.line_start}-{fn.line_end})
+
+            <p className="text-xs text-gray-400 mt-1 font-mono">
+              <span className="text-gray-500">Source:</span> {fn.file_path} (Lines {fn.line_start}–{fn.line_end})
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          {/* Action Buttons */}
+          <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={handleRegenerate}
               disabled={actionLoading}
@@ -265,173 +329,276 @@ export default function FunctionDetail() {
         </div>
       )}
 
-      {/* Old-versus-New Signature Comparison */}
-      {(fn.old_signature || fn.new_signature || fn.active_flag) && (
-        <div className="bg-gray-900 border border-amber-800/40 rounded-xl p-5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-white mb-3">
-            <History className="w-4 h-4 text-amber-400" />
-            <span>Old vs. New Signature Comparison</span>
+      {/* Main Grid: Left TOC Sidebar + Right Content */}
+      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 items-start">
+        {/* Sticky Table of Contents Sidebar */}
+        <div className="lg:col-span-1 sticky top-20 bg-gray-900 border border-gray-800 rounded-2xl p-4 shadow-xl">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-gray-400 mb-3 pb-2 border-b border-gray-800">
+            <List className="w-3.5 h-3.5 text-indigo-400" />
+            <span>Table of Contents</span>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="bg-gray-950 p-3 rounded-lg border border-rose-900/40">
-              <span className="text-[10px] uppercase font-bold text-rose-400 tracking-wider block mb-1">
-                Previous Signature
-              </span>
-              <div className="text-xs font-mono text-rose-300 break-all">
-                {fn.old_signature || 'Not recorded'}
-              </div>
-            </div>
-            <div className="bg-gray-950 p-3 rounded-lg border border-emerald-900/40">
-              <span className="text-[10px] uppercase font-bold text-emerald-400 tracking-wider block mb-1">
-                Current AST Signature
-              </span>
-              <div className="text-xs font-mono text-emerald-300 break-all">
-                {fn.new_signature || `def ${fn.name}(...)`}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Metadata & Parameters Card */}
-      <div className="bg-gray-900 border border-gray-800 rounded-xl p-5">
-        <h3 className="text-sm font-semibold uppercase text-gray-400 mb-3 tracking-wider">
-          AST Signature & Parameters
-        </h3>
-        <div className="text-xs font-mono bg-gray-950 p-3 rounded-lg border border-gray-800 text-gray-300 overflow-x-auto">
-          def {fn.name}({fn.parameters?.map((p) => `${p.name}: ${p.type_annotation || 'Any'}`).join(', ')}) -&gt;{' '}
-          {fn.return_type || 'None'}
-        </div>
-
-        {fn.parameters && fn.parameters.length > 0 && (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full text-left text-xs font-mono">
-              <thead className="text-[11px] uppercase bg-gray-950 text-gray-500 border-b border-gray-800">
-                <tr>
-                  <th className="py-2 px-3">Parameter</th>
-                  <th className="py-2 px-3">Type</th>
-                  <th className="py-2 px-3">Default</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-800 text-gray-300">
-                {fn.parameters.map((p, idx) => (
-                  <tr key={idx}>
-                    <td className="py-2 px-3 text-indigo-300 font-semibold">{p.name}</td>
-                    <td className="py-2 px-3 text-gray-400">{p.type_annotation || 'Any'}</td>
-                    <td className="py-2 px-3 text-gray-500">{p.default_value || 'None'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {/* Unsupported Claims Banner */}
-      {fn.unsupported_claims && fn.unsupported_claims.length > 0 && (
-        <div className="bg-rose-950/40 border border-rose-800/60 rounded-xl p-5">
-          <div className="flex items-center gap-2 text-rose-300 font-semibold text-sm mb-3">
-            <AlertTriangle className="w-4 h-4 text-rose-400" />
-            <span>Critic Verification Findings: {fn.unsupported_claims.length} Unsupported Claim(s)</span>
-          </div>
-          <div className="space-y-2">
-            {fn.unsupported_claims.map((item, idx) => (
-              <div key={idx} className="bg-rose-900/20 border border-rose-800/40 rounded-lg p-3 text-xs">
-                <div className="font-semibold text-rose-200">Claim: {item.claim}</div>
-                <div className="text-rose-300/80 mt-1">{item.explanation}</div>
-              </div>
+          <nav className="space-y-1">
+            {tocItems.map((item) => (
+              <button
+                key={item.id}
+                onClick={() => scrollToSection(item.id)}
+                className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-gray-400 hover:text-white hover:bg-gray-800/60 transition-colors flex items-center justify-between group"
+              >
+                <span>{item.label}</span>
+                <ChevronRight className="w-3 h-3 opacity-0 group-hover:opacity-100 text-indigo-400 transition-opacity" />
+              </button>
             ))}
-          </div>
+          </nav>
         </div>
-      )}
 
-      {/* Generated Documentation Preview */}
-      <div className="bg-gray-900 border border-gray-800 rounded-xl p-6">
-        <div className="flex items-center justify-between border-b border-gray-800 pb-4 mb-4">
-          <div className="flex items-center gap-2">
-            <FileText className="w-5 h-5 text-indigo-400" />
-            <h3 className="text-base font-semibold text-white">Generated Documentation</h3>
-            {isStale && (
-              <span className="text-xs text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-full font-medium ml-2">
-                Stale Copy
+        {/* Right Content Stream */}
+        <div className="lg:col-span-3 space-y-6">
+          {/* Section: AST Signature & Parameters */}
+          <div id="signature" className="bg-gray-900 border border-gray-800 rounded-2xl p-5 shadow-lg space-y-4">
+            <div className="flex items-center justify-between border-b border-gray-800/80 pb-3">
+              <h3 className="text-sm font-semibold uppercase text-gray-400 tracking-wider flex items-center gap-2">
+                <Code className="w-4 h-4 text-indigo-400" />
+                Verified AST Signature
+              </h3>
+              <span className="text-xs font-mono text-gray-500">
+                Hash: {fn.signature_hash?.slice(0, 12)}
               </span>
+            </div>
+
+            {/* Signature Box */}
+            <div className="text-xs font-mono bg-gray-950 p-3.5 rounded-xl border border-gray-800 text-indigo-300 overflow-x-auto leading-relaxed">
+              <code>
+                {fn.is_async ? 'async def ' : 'def '}
+                {fn.name}(
+                {fn.parameters?.map((p) => {
+                  let s = p.name
+                  if (p.type_annotation) s += `: ${p.type_annotation}`
+                  if (p.default_value) s += ` = ${p.default_value}`
+                  return s
+                }).join(', ')}
+                ) -&gt; {fn.return_type || 'None'}
+              </code>
+            </div>
+
+            {/* Structured Parameter Table */}
+            <div id="parameters" className="space-y-2">
+              <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-wider">
+                Parameters ({fn.parameters?.length || 0})
+              </h4>
+              {fn.parameters && fn.parameters.length > 0 ? (
+                <div className="overflow-x-auto rounded-xl border border-gray-800">
+                  <table className="w-full text-left text-xs font-mono">
+                    <thead className="text-[11px] uppercase bg-gray-950 text-gray-500 border-b border-gray-800">
+                      <tr>
+                        <th className="py-2.5 px-3">Parameter</th>
+                        <th className="py-2.5 px-3">Type</th>
+                        <th className="py-2.5 px-3">Default</th>
+                        <th className="py-2.5 px-3">Kind</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-800 text-gray-300">
+                      {fn.parameters.map((p, idx) => (
+                        <tr key={idx} className="hover:bg-gray-800/30">
+                          <td className="py-2 px-3 text-indigo-300 font-semibold">{p.name}</td>
+                          <td className="py-2 px-3 text-gray-400 font-mono">{p.type_annotation || 'Unknown'}</td>
+                          <td className="py-2 px-3 text-gray-500">{p.default_value || '*None*'}</td>
+                          <td className="py-2 px-3 text-[11px] text-gray-400">
+                            {p.default_value ? 'Optional' : 'Required'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="text-xs text-gray-500 italic">This function accepts no parameters.</p>
+              )}
+            </div>
+
+            {/* Return Value Card */}
+            <div id="returns" className="bg-gray-950 border border-gray-800 rounded-xl p-3.5 space-y-1">
+              <span className="text-[11px] uppercase font-bold text-gray-500 tracking-wider block">
+                Return Value
+              </span>
+              <div className="flex items-center gap-2 text-xs">
+                <span className="text-gray-400">Return Type:</span>
+                <code className="text-indigo-300 font-mono bg-gray-900 px-2 py-0.5 rounded border border-gray-800">
+                  {fn.return_type || 'Unknown'}
+                </code>
+              </div>
+            </div>
+          </div>
+
+          {/* Section: Critic Verification Findings */}
+          <div id="critic-findings" className="bg-gray-900 border border-gray-800 rounded-2xl p-5 shadow-lg space-y-3">
+            <div className="flex items-center justify-between border-b border-gray-800/80 pb-3">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-indigo-400" />
+                <h3 className="text-sm font-semibold uppercase text-gray-400 tracking-wider">
+                  Independent Critic Verification
+                </h3>
+              </div>
+              <button
+                onClick={() => setCollapseFindings(!collapseFindings)}
+                className="text-gray-500 hover:text-gray-300 text-xs flex items-center gap-1"
+              >
+                {collapseFindings ? <ChevronRight className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+            </div>
+
+            {!collapseFindings && (
+              <div className="space-y-3">
+                <div className="flex items-center gap-3 text-xs">
+                  <span className="text-gray-400">Assessed Confidence:</span>
+                  <span
+                    className={`font-semibold px-2.5 py-0.5 rounded-full ${
+                      fn.confidence === 'HIGH'
+                        ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                        : fn.confidence === 'MEDIUM'
+                        ? 'bg-amber-500/10 text-amber-300 border border-amber-500/20'
+                        : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
+                    }`}
+                  >
+                    {fn.confidence || 'HIGH'}
+                  </span>
+                </div>
+
+                {fn.unsupported_claims && fn.unsupported_claims.length > 0 ? (
+                  <div className="space-y-2 pt-2">
+                    <span className="text-xs font-semibold text-rose-300 flex items-center gap-1">
+                      <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                      {fn.unsupported_claims.length} Unsupported Claim(s) Detected:
+                    </span>
+                    {fn.unsupported_claims.map((item, idx) => (
+                      <div key={idx} className="bg-rose-950/20 border border-rose-800/40 rounded-xl p-3 text-xs">
+                        <div className="font-semibold text-rose-300">Claim: {item.claim}</div>
+                        <div className="text-rose-200/80 mt-1">{item.explanation}</div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-emerald-400 bg-emerald-950/20 border border-emerald-800/30 rounded-xl p-3 flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    All documentation claims verified against AST source of truth. Zero unsupported claims.
+                  </p>
+                )}
+              </div>
             )}
           </div>
-          {fn.confidence === 'LOW' ? (
-            <span className="flex items-center gap-1 text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 px-2.5 py-0.5 rounded-full font-medium">
-              <AlertTriangle className="w-3.5 h-3.5" /> Low Confidence (Flagged)
-            </span>
-          ) : fn.confidence === 'MEDIUM' ? (
-            <span className="flex items-center gap-1 text-xs text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2.5 py-0.5 rounded-full font-medium">
-              <AlertTriangle className="w-3.5 h-3.5" /> Medium Confidence
-            </span>
-          ) : (
-            <span className="flex items-center gap-1 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-0.5 rounded-full font-medium">
-              <ShieldCheck className="w-3.5 h-3.5" /> High Confidence
-            </span>
-          )}
-        </div>
 
-        <div className="prose prose-invert max-w-none text-sm text-gray-300">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>
-            {fn.latest_doc_markdown ||
-              fn.existing_docstring ||
-              `### Overview\n\nExecutes ${fn.name} with verified deterministic AST parameters.\n\n### Returns\n\n- \`${fn.return_type || 'None'}\`: Resulting computed output.`}
-          </ReactMarkdown>
+          {/* Section: Generated Documentation (Full Technical Document) */}
+          <div id="documentation" className="bg-gray-900 border border-gray-800 rounded-2xl p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between border-b border-gray-800 pb-4">
+              <div className="flex items-center gap-2">
+                <FileText className="w-5 h-5 text-indigo-400" />
+                <h3 className="text-base font-semibold text-white">Full Generated Technical Documentation</h3>
+                {isStale && (
+                  <span className="text-xs text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-full font-medium ml-2">
+                    Stale Copy
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="prose prose-invert max-w-none text-sm text-gray-300 leading-relaxed">
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                {fn.latest_doc_markdown ||
+                  fn.existing_docstring ||
+                  `## Function Overview\n\nExecutes ${fn.name} with verified deterministic AST parameters.\n\n## Returns\n\n- **Return Type:** \`${fn.return_type || 'Unknown'}\`: Computed output.`}
+              </ReactMarkdown>
+            </div>
+          </div>
+
+          {/* Section: Source Code Snippet */}
+          <div id="source-code" className="bg-gray-900 border border-gray-800 rounded-2xl p-5 shadow-lg space-y-3">
+            <div className="flex items-center justify-between border-b border-gray-800/80 pb-3">
+              <div className="flex items-center gap-2">
+                <Terminal className="w-4 h-4 text-indigo-400" />
+                <h3 className="text-sm font-semibold uppercase text-gray-400 tracking-wider">
+                  Raw Source Snippet (Lines {fn.line_start}–{fn.line_end})
+                </h3>
+              </div>
+              <button
+                onClick={() => setCollapseSource(!collapseSource)}
+                className="text-gray-500 hover:text-gray-300 text-xs flex items-center gap-1"
+              >
+                {collapseSource ? <ChevronRight className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+            </div>
+
+            {!collapseSource && (
+              <pre className="bg-gray-950 border border-gray-800 rounded-xl p-4 text-xs font-mono text-gray-300 overflow-x-auto leading-relaxed">
+                <code>{fn.source_snippet || `# def ${fn.name}(...): ...`}</code>
+              </pre>
+            )}
+          </div>
+
+          {/* Section: Staleness & Resolution History */}
+          <div id="history" className="bg-gray-900 border border-gray-800 rounded-2xl p-5 shadow-lg space-y-3">
+            <div className="flex items-center justify-between border-b border-gray-800/80 pb-3">
+              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                <History className="w-4 h-4 text-indigo-400" />
+                <span>Staleness & Resolution History ({history.length})</span>
+              </div>
+              <button
+                onClick={() => setCollapseHistory(!collapseHistory)}
+                className="text-gray-500 hover:text-gray-300 text-xs flex items-center gap-1"
+              >
+                {collapseHistory ? <ChevronRight className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+            </div>
+
+            {!collapseHistory && (
+              history.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs font-mono">
+                    <thead className="text-[11px] uppercase bg-gray-950 text-gray-500 border-b border-gray-800">
+                      <tr>
+                        <th className="py-2.5 px-3">Detected</th>
+                        <th className="py-2.5 px-3">Change Description</th>
+                        <th className="py-2.5 px-3">Status</th>
+                        <th className="py-2.5 px-3">Resolved At</th>
+                        <th className="py-2.5 px-3">Justification / Note</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-800 text-gray-300">
+                      {history.map((h) => (
+                        <tr key={h.id} className="hover:bg-gray-800/30">
+                          <td className="py-2.5 px-3 text-gray-400">
+                            {h.detected_at ? new Date(h.detected_at).toLocaleString() : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-amber-300/90 max-w-xs truncate">
+                            {h.change_description || 'Signature change'}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            {h.is_resolved ? (
+                              <span className="text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded text-[11px]">
+                                Resolved
+                              </span>
+                            ) : (
+                              <span className="text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded text-[11px]">
+                                Active (Unresolved)
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-gray-400">
+                            {h.resolved_at ? new Date(h.resolved_at).toLocaleString() : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-gray-400 max-w-xs truncate">
+                            {h.override_justification || '-'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="text-xs text-gray-500 italic">No staleness history events recorded for this function.</p>
+              )
+            )}
+          </div>
         </div>
       </div>
-
-      {/* Resolution & Staleness History Section */}
-      {history && history.length > 0 && (
-        <div className="bg-gray-900 border border-gray-800 rounded-xl p-5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-white mb-3">
-            <History className="w-4 h-4 text-indigo-400" />
-            <span>Staleness & Resolution History ({history.length} event{history.length > 1 ? 's' : ''})</span>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs font-mono">
-              <thead className="text-[11px] uppercase bg-gray-950 text-gray-500 border-b border-gray-800">
-                <tr>
-                  <th className="py-2.5 px-3">Detected</th>
-                  <th className="py-2.5 px-3">Change Description</th>
-                  <th className="py-2.5 px-3">Status</th>
-                  <th className="py-2.5 px-3">Resolved At</th>
-                  <th className="py-2.5 px-3">Justification / Note</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-800 text-gray-300">
-                {history.map((h) => (
-                  <tr key={h.id} className="hover:bg-gray-800/30">
-                    <td className="py-2.5 px-3 text-gray-400">
-                      {h.detected_at ? new Date(h.detected_at).toLocaleString() : '-'}
-                    </td>
-                    <td className="py-2.5 px-3 text-amber-300/90 max-w-xs truncate">
-                      {h.change_description || 'Signature change'}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      {h.is_resolved ? (
-                        <span className="text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded text-[11px]">
-                          Resolved
-                        </span>
-                      ) : (
-                        <span className="text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded text-[11px]">
-                          Active (Unresolved)
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 text-gray-400">
-                      {h.resolved_at ? new Date(h.resolved_at).toLocaleString() : '-'}
-                    </td>
-                    <td className="py-2.5 px-3 text-gray-400 max-w-xs truncate">
-                      {h.override_justification || '-'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
 
       {/* Modal: Resolve Flag */}
       {showResolveModal && (
@@ -520,4 +687,3 @@ export default function FunctionDetail() {
     </div>
   )
 }
-

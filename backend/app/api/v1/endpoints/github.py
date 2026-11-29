@@ -9,6 +9,7 @@ import logging
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -89,21 +90,21 @@ async def github_webhook(
     # 5. Handle Pull Request Events
     if event_name == "pull_request":
         action = payload.get("action", "")
+        repo_data = payload.get("repository", {})
+        owner = repo_data.get("owner", {}).get("login", "")
+        repo = repo_data.get("name", "")
+        pr_data = payload.get("pull_request", {})
+        pull_number = pr_data.get("number")
+        head_sha = pr_data.get("head", {}).get("sha", "")
+        base_sha = pr_data.get("base", {}).get("sha", "")
+
+        if not owner or not repo or not pull_number:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Incomplete pull request webhook payload",
+            )
+
         if action in ("opened", "synchronize", "reopened"):
-            repo_data = payload.get("repository", {})
-            owner = repo_data.get("owner", {}).get("login", "")
-            repo = repo_data.get("name", "")
-            pr_data = payload.get("pull_request", {})
-            pull_number = pr_data.get("number")
-            head_sha = pr_data.get("head", {}).get("sha", "")
-            base_sha = pr_data.get("base", {}).get("sha", "")
-
-            if not owner or not repo or not pull_number:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail="Incomplete pull request webhook payload",
-                )
-
             logger.info(f"Processing PR #{pull_number} ({action}) on {owner}/{repo}")
 
             github_service = GitHubService()
@@ -134,14 +135,204 @@ async def github_webhook(
                 logger.error(f"Error executing PR verification: {exc}", exc_info=True)
                 return {"status": "error", "detail": str(exc)}
 
+        if action == "closed":
+            is_merged = pr_data.get("merged", False)
+            event_type = "PULL_REQUEST_MERGED" if is_merged else "PULL_REQUEST_CLOSED"
+            logger.info(f"PR #{pull_number} on {owner}/{repo} closed (merged={is_merged})")
+
+            try:
+                from app.models.orm.repository import Repository
+                from app.models.orm.user import User
+                from app.services.change_tracker_service import ChangeTrackerService
+                import datetime
+
+                stmt = select(Repository).where(Repository.name == repo)
+                r_res = await db.execute(stmt)
+                db_repo = r_res.scalars().first()
+
+                if not db_repo:
+                    u_res = await db.execute(select(User).limit(1))
+                    sys_u = u_res.scalars().first()
+                    if sys_u:
+                        db_repo = Repository(
+                            name=repo,
+                            git_url=f"https://github.com/{owner}/{repo}.git",
+                            owner_id=sys_u.id,
+                        )
+                        db.add(db_repo)
+                        await db.commit()
+                        await db.refresh(db_repo)
+
+                if db_repo:
+                    tracker = ChangeTrackerService(db)
+                    pr_user = pr_data.get("user") or {}
+                    merged_at_str = pr_data.get("merged_at")
+                    merge_ts = None
+                    if merged_at_str:
+                        try:
+                            merge_ts = datetime.datetime.fromisoformat(merged_at_str.replace("Z", "+00:00"))
+                        except Exception:
+                            merge_ts = datetime.datetime.utcnow()
+
+                    # Check if there is an existing ChangeEvent for this PR to update
+                    stmt_pr = select(ChangeEvent).where(
+                        ChangeEvent.repository_id == db_repo.id,
+                        ChangeEvent.pull_request_number == pull_number,
+                    ).order_by(ChangeEvent.created_at.desc())
+                    c_res = await db.execute(stmt_pr)
+                    existing_pr_ce = c_res.scalars().first()
+
+                    if existing_pr_ce:
+                        existing_pr_ce.event_type = event_type
+                        existing_pr_ce.merge_timestamp = merge_ts
+                        if is_merged:
+                            existing_pr_ce.summary = f"PR #{pull_number} merged: {pr_data.get('title', '')}"
+                        await db.commit()
+                    else:
+                        await tracker.get_or_create_change_event(
+                            repository_id=db_repo.id,
+                            event_type=event_type,
+                            delivery_id=x_github_delivery,
+                            repository_name=f"{owner}/{repo}",
+                            commit_sha=head_sha,
+                            base_sha=base_sha,
+                            pull_request_number=pull_number,
+                            pull_request_title=pr_data.get("title"),
+                            pull_request_description=pr_data.get("body"),
+                            github_username=pr_user.get("login"),
+                            github_user_id=str(pr_user.get("id")) if pr_user.get("id") else None,
+                            developer_name=pr_user.get("name") or pr_user.get("login"),
+                            pr_author_username=pr_user.get("login"),
+                            github_org=owner,
+                            merge_timestamp=merge_ts,
+                            summary=f"PR #{pull_number} {'merged' if is_merged else 'closed'}: {pr_data.get('title', '')}",
+                        )
+            except Exception as cl_err:
+                logger.warning(f"Error handling PR closed event: {cl_err}")
+
+            return {"status": "processed", "event": "pull_request", "action": action, "merged": is_merged}
+
         return {"status": "ignored", "event": "pull_request", "action": action}
 
-    # 6. Handle Push Events
+    # 6. Handle PR Review Events
+    if event_name in ("pull_request_review",):
+        action = payload.get("action", "")
+        repo_data = payload.get("repository", {})
+        owner = repo_data.get("owner", {}).get("login", "")
+        repo = repo_data.get("name", "")
+        pr_data = payload.get("pull_request", {})
+        pull_number = pr_data.get("number")
+        review_data = payload.get("review", {})
+
+        logger.info(f"Received PR review ({action}) on {owner}/{repo}#{pull_number}")
+
+        if action == "submitted" and pull_number:
+            try:
+                from app.models.orm.change_event import ChangeEvent
+                from app.services.change_tracker_service import ChangeTrackerService
+
+                # Find change event(s) for this PR
+                stmt = (
+                    select(ChangeEvent)
+                    .where(ChangeEvent.pull_request_number == pull_number)
+                )
+                res = await db.execute(stmt)
+                ces = list(res.scalars().all())
+                tracker = ChangeTrackerService(db)
+                for ce in ces:
+                    await tracker.record_pull_request_reviews(ce.id, [review_data])
+            except Exception as rev_err:
+                logger.warning(f"Error recording PR review: {rev_err}")
+
+        return {"status": "processed", "event": "pull_request_review", "action": action}
+
+    # 7. Handle Push Events
     if event_name == "push":
         ref = payload.get("ref", "")
-        head_commit = payload.get("head_commit", {})
+        head_commit = payload.get("head_commit") or {}
         sha = head_commit.get("id") or payload.get("after", "")
-        logger.info(f"Received push event for {ref} ({sha})")
+        before_sha = payload.get("before", "")
+        repo_data = payload.get("repository", {})
+        owner = repo_data.get("owner", {}).get("login") or repo_data.get("owner", {}).get("name", "")
+        repo = repo_data.get("name", "")
+
+        logger.info(f"Received push event for {ref} ({sha}) on {owner}/{repo}")
+
+        try:
+            from app.models.orm.repository import Repository
+            from app.models.orm.user import User
+            from app.services.change_tracker_service import ChangeTrackerService
+            from app.services.ast_change_detector import ASTChangeDetector
+            import datetime
+
+            # Find repository
+            stmt = select(Repository).where(Repository.name == repo)
+            r_res = await db.execute(stmt)
+            db_repo = r_res.scalars().first()
+
+            if not db_repo:
+                u_res = await db.execute(select(User).limit(1))
+                sys_u = u_res.scalars().first()
+                if sys_u:
+                    db_repo = Repository(
+                        name=repo,
+                        git_url=repo_data.get("clone_url") or f"https://github.com/{owner}/{repo}.git",
+                        owner_id=sys_u.id,
+                    )
+                    db.add(db_repo)
+                    await db.commit()
+                    await db.refresh(db_repo)
+
+            if db_repo:
+                tracker = ChangeTrackerService(db)
+                author = head_commit.get("author") or {}
+                committer = head_commit.get("committer") or {}
+                sender = payload.get("sender") or {}
+
+                change_event = await tracker.get_or_create_change_event(
+                    repository_id=db_repo.id,
+                    event_type="PUSH",
+                    delivery_id=x_github_delivery,
+                    commit_sha=sha,
+                    base_sha=before_sha,
+                    github_username=sender.get("login") or author.get("username"),
+                    github_user_id=str(sender.get("id")) if sender.get("id") else None,
+                    developer_name=author.get("name") or sender.get("login"),
+                    commit_author_name=author.get("name"),
+                    commit_author_email=author.get("email"),
+                    commit_committer_name=committer.get("name"),
+                    commit_committer_email=committer.get("email"),
+                    github_org=owner,
+                    repository_name=f"{owner}/{repo}",
+                    summary=head_commit.get("message", f"Push to {ref}"),
+                )
+
+                # Process changed files if available in commit data
+                added_files = head_commit.get("added", [])
+                modified_files = head_commit.get("modified", [])
+                removed_files = head_commit.get("removed", [])
+
+                file_details = []
+                github_service = GitHubService()
+
+                for af in added_files:
+                    content = await github_service.get_file_content(owner, repo, af, ref=sha)
+                    file_details.append(ASTChangeDetector.analyze_file_changes(af, None, content))
+
+                for mf in modified_files:
+                    old_c = await github_service.get_file_content(owner, repo, mf, ref=before_sha) if before_sha else None
+                    new_c = await github_service.get_file_content(owner, repo, mf, ref=sha)
+                    file_details.append(ASTChangeDetector.analyze_file_changes(mf, old_c, new_c))
+
+                for rf in removed_files:
+                    old_c = await github_service.get_file_content(owner, repo, rf, ref=before_sha) if before_sha else None
+                    file_details.append(ASTChangeDetector.analyze_file_changes(rf, old_c, None))
+
+                if file_details:
+                    await tracker.record_file_and_function_changes(change_event, file_details)
+        except Exception as push_err:
+            logger.warning(f"Error processing push event change tracking: {push_err}", exc_info=True)
+
         return {"status": "processed", "event": "push", "ref": ref, "commit": sha}
 
     return {"status": "ignored", "event": event_name, "reason": "unhandled_event"}

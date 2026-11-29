@@ -54,3 +54,36 @@ class FunctionListResponse(BaseModel):
     total: int
     page: int
     page_size: int
+    total_pages: int = 0
+    has_next: bool = False
+    has_previous: bool = False
+
+
+class FunctionSearchResult(BaseModel):
+    id: uuid.UUID
+    name: str
+    class_name: Optional[str] = None
+    signature: str
+    repository_id: uuid.UUID
+    repository_name: str
+    repository_full_name: str
+    file_path: str
+    line_start: int
+    line_end: int
+    function_type: str  # "function" | "method" | "async function"
+    status: str
+    confidence: Optional[str] = None
+    last_updated: datetime
+    description: Optional[str] = None
+
+    model_config = {"from_attributes": True}
+
+
+class FunctionSearchResponse(BaseModel):
+    items: List[FunctionSearchResult]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int = 0
+    has_next: bool = False
+    has_previous: bool = False

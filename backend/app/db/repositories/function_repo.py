@@ -25,7 +25,8 @@ class FunctionRepository:
 
     async def list_by_repo(
         self, repository_id: str, skip: int = 0, limit: int = 50,
-        status: Optional[FunctionStatus] = None, search: Optional[str] = None
+        status: Optional[FunctionStatus] = None, search: Optional[str] = None,
+        sort_by: Optional[str] = "name", sort_order: Optional[str] = "asc"
     ) -> List[Function]:
         query = select(Function).where(Function.repository_id == uuid.UUID(str(repository_id)))
         if status:
@@ -34,6 +35,22 @@ class FunctionRepository:
             query = query.where(
                 or_(Function.name.ilike(f"%{search}%"), Function.file_path.ilike(f"%{search}%"))
             )
+        
+        # Apply sorting
+        sort_col_map = {
+            "name": Function.name,
+            "file_path": Function.file_path,
+            "line_start": Function.line_start,
+            "status": Function.status,
+            "created_at": Function.created_at,
+            "updated_at": Function.updated_at,
+        }
+        col = sort_col_map.get((sort_by or "name").lower(), Function.name)
+        if (sort_order or "asc").lower() == "desc":
+            query = query.order_by(col.desc())
+        else:
+            query = query.order_by(col.asc())
+
         query = query.offset(skip).limit(limit)
         result = await self.db.execute(query)
         return list(result.scalars().all())

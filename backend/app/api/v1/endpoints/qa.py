@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.security import get_current_user_optional, get_current_active_user
+from app.core.security import get_current_active_user
 from app.db.session import get_db
 from app.db.repositories.qa_repo import QARepository
 from app.db.repositories.repository_repo import RepositoryRepository
@@ -53,7 +53,7 @@ def _format_session_out(session) -> QASessionOut:
 async def ask_question(
     payload: QARequest,
     db: AsyncSession = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_active_user),
 ):
     """
     Submits a natural-language question against a repository.
@@ -65,15 +65,15 @@ async def ask_question(
     if not repository:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
 
-    # Enforce tenant/workspace isolation if user is authenticated
-    if current_user and current_user.role != UserRole.ADMIN:
+    # Enforce tenant/workspace isolation
+    if current_user.role != UserRole.ADMIN:
         if str(repository.owner_id) != str(current_user.id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Forbidden: You do not have permission to query this repository.",
             )
 
-    user_id = str(current_user.id) if current_user else None
+    user_id = str(current_user.id)
     session, citations = await qa_service.answer_question(
         repository_id=str(payload.repository_id),
         question=payload.question,
@@ -99,7 +99,7 @@ async def get_qa_history_query(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Retrieves conversation history and citations for a repository."""
     repo_repo = RepositoryRepository(db)
@@ -107,7 +107,7 @@ async def get_qa_history_query(
     if not repository:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
 
-    if current_user and current_user.role != UserRole.ADMIN:
+    if current_user.role != UserRole.ADMIN:
         if str(repository.owner_id) != str(current_user.id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -132,7 +132,7 @@ async def get_qa_history_query(
 async def get_qa_session(
     session_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Retrieves details and citations for a specific Q&A session."""
     qa_repo = QARepository(db)
@@ -147,7 +147,7 @@ async def get_qa_session(
     # Verify ownership of repository
     repo_repo = RepositoryRepository(db)
     repo = await repo_repo.get_by_id(str(session.repository_id))
-    if repo and current_user and current_user.role != UserRole.ADMIN:
+    if repo and current_user.role != UserRole.ADMIN:
         if str(repo.owner_id) != str(current_user.id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -163,7 +163,7 @@ async def get_qa_history_path(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_active_user),
 ):
     """Legacy backward-compatible endpoint for repository Q&A history."""
     try:

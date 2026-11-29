@@ -12,8 +12,8 @@ export const AuthService = {
 }
 
 export const RepositoryService = {
-  list: async () => {
-    const { data } = await apiClient.get('/api/v1/repositories')
+  list: async (params) => {
+    const { data } = await apiClient.get('/api/v1/repositories', { params })
     return data
   },
   get: async (repoId) => {
@@ -41,6 +41,10 @@ export const RepositoryService = {
 }
 
 export const FunctionService = {
+  search: async (params, config = {}) => {
+    const { data } = await apiClient.get('/api/v1/functions/search', { params, ...config })
+    return data
+  },
   list: async (repoId, params) => {
     const { data } = await apiClient.get(`/api/v1/repositories/${repoId}/functions`, { params })
     return data
@@ -169,5 +173,101 @@ export const ExportService = {
       responseType: 'blob',
     })
     triggerDownload(response.data, fileName)
+  },
+}
+
+export const AnalyticsService = {
+  getDashboard: async () => {
+    const { data } = await apiClient.get('/api/v1/analytics/dashboard')
+    return data
+  },
+  getObservability: async () => {
+    const { data } = await apiClient.get('/api/v1/analytics/observability')
+    return data
+  },
+  getTeamActivity: async () => {
+    const { data } = await apiClient.get('/api/v1/analytics/team-activity')
+    return data
+  },
+}
+
+export const TeamService = {
+  list: async () => {
+    const { data } = await apiClient.get('/api/v1/teams')
+    return data
+  },
+  get: async (teamId) => {
+    const { data } = await apiClient.get(`/api/v1/teams/${teamId}`)
+    return data
+  },
+  create: async (payload) => {
+    const { data } = await apiClient.post('/api/v1/teams', payload)
+    return data
+  },
+  update: async (teamId, payload) => {
+    const { data } = await apiClient.put(`/api/v1/teams/${teamId}`, payload)
+    return data
+  },
+  delete: async (teamId) => {
+    await apiClient.delete(`/api/v1/teams/${teamId}`)
+  },
+  getMembers: async (teamId) => {
+    const { data } = await apiClient.get(`/api/v1/teams/${teamId}/members`)
+    return data
+  },
+  addMember: async (teamId, payload) => {
+    const { data } = await apiClient.post(`/api/v1/teams/${teamId}/members`, payload)
+    return data
+  },
+  removeMember: async (teamId, username) => {
+    await apiClient.delete(`/api/v1/teams/${teamId}/members/${username}`)
+  },
+  getActivity: async (teamId, params) => {
+    const { data } = await apiClient.get(`/api/v1/teams/${teamId}/activity`, { params })
+    return data
+  },
+  getRules: async (repositoryId) => {
+    const { data } = await apiClient.get('/api/v1/teams/ownership/rules', {
+      params: repositoryId ? { repository_id: repositoryId } : {},
+    })
+    return data
+  },
+  createRule: async (payload) => {
+    const { data } = await apiClient.post('/api/v1/teams/ownership/rules', payload)
+    return data
+  },
+  deleteRule: async (ruleId) => {
+    await apiClient.delete(`/api/v1/teams/ownership/rules/${ruleId}`)
+  },
+  syncCodeowners: async (repositoryId) => {
+    const { data } = await apiClient.post(`/api/v1/teams/ownership/sync-codeowners/${repositoryId}`)
+    return data
+  },
+  syncOrgTeams: async (org) => {
+    const { data } = await apiClient.post(`/api/v1/teams/github/orgs/${org}/sync-teams`)
+    return data
+  },
+}
+
+export const ChangeService = {
+  list: async (params) => {
+    const { data } = await apiClient.get('/api/v1/changes', { params })
+    return data
+  },
+  get: async (changeId) => {
+    const { data } = await apiClient.get(`/api/v1/changes/${changeId}`)
+    return data
+  },
+  getRepoChanges: async (repoId, params) => {
+    const { data } = await apiClient.get(`/api/v1/repositories/${repoId}/changes`, { params })
+    return data
+  },
+  overrideAttribution: async (payload) => {
+    const { data } = await apiClient.post('/api/v1/changes/override-attribution', payload)
+    return data
+  },
+  getAuditTrail: async (attributionId) => {
+    const { data } = await apiClient.get(`/api/v1/changes/attribution/${attributionId}/audit-trail`)
+    return data
   },
 }

@@ -47,10 +47,18 @@ class JobManager:
             job.error = error
         if status in ("COMPLETED", "FAILED"):
             job.completed_at = datetime.utcnow().isoformat()
+        try:
+            from app.core.observability import metrics_tracker
+            metrics_tracker.record_job_status(job_id, status)
+        except Exception:
+            pass
         return job
 
     def list_jobs_for_repo(self, repository_id: str) -> list[ScanJobOut]:
         return [j for j in self._jobs.values() if j.repository_id == str(repository_id)]
+
+    def get_all_jobs(self) -> list[ScanJobOut]:
+        return list(self._jobs.values())
 
 
 # Global singleton instance

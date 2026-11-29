@@ -135,6 +135,8 @@ def upgrade() -> None:
         sa.Column('function_id', postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column('old_signature_hash', sa.String(), nullable=True),
         sa.Column('new_signature_hash', sa.String(), nullable=False),
+        sa.Column('old_signature', sa.Text(), nullable=True),
+        sa.Column('new_signature', sa.Text(), nullable=True),
         sa.Column('change_description', sa.Text(), nullable=True),
         sa.Column('is_resolved', sa.Boolean(), nullable=True),
         sa.Column('override_justification', sa.Text(), nullable=True),

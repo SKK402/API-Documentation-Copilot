@@ -25,4 +25,5 @@ class User(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     repositories = relationship("Repository", back_populates="owner")
+    team_memberships = relationship("TeamMembership", back_populates="user")
 

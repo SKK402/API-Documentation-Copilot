@@ -198,13 +198,13 @@ def download_github_archive(
                         if is_zip:
                             with zipfile.ZipFile(io.BytesIO(content_bytes)) as z:
                                 for member in z.namelist():
-                                    if member.startswith("/") or ".." in member:
+                                    if member.startswith("/") or member.startswith("\\") or ".." in member or ":" in member or os.path.isabs(member):
                                         return False, "Malicious archive entry detected"
                                 z.extractall(dest_dir)
                         else:
                             with tarfile.open(fileobj=io.BytesIO(content_bytes), mode="r:gz") as tar:
                                 for member in tar.getmembers():
-                                    if member.name.startswith("/") or ".." in member.name:
+                                    if member.name.startswith("/") or member.name.startswith("\\") or ".." in member.name or ":" in member.name or os.path.isabs(member.name):
                                         return False, "Malicious archive entry detected"
                                 tar.extractall(dest_dir)
 

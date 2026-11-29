@@ -1,12 +1,14 @@
 import { NavLink, useNavigate } from 'react-router-dom'
-import { LayoutDashboard, GitBranch, MessageSquare, LogOut, BookOpenCheck, ChevronRight } from 'lucide-react'
+import { LayoutDashboard, GitBranch, MessageSquare, LogOut, BookOpenCheck, ChevronRight, Users, Search } from 'lucide-react'
 import { useAuth } from '../../hooks/useAuth'
 import clsx from 'clsx'
 
 const navItems = [
-  { to: '/dashboard',    label: 'Dashboard',    icon: LayoutDashboard },
-  { to: '/repositories', label: 'Repositories', icon: GitBranch },
-  { to: '/qa',           label: 'Q&A Workspace', icon: MessageSquare },
+  { to: '/dashboard',     label: 'Dashboard',       icon: LayoutDashboard },
+  { to: '/search',        label: 'Global Search',   icon: Search },
+  { to: '/repositories',  label: 'Repositories',    icon: GitBranch },
+  { to: '/team-activity', label: 'Team Activity',   icon: Users },
+  { to: '/qa',            label: 'Q&A Workspace',   icon: MessageSquare },
 ]
 
 export default function Sidebar() {

@@ -16,27 +16,26 @@ export default function Login() {
     e.preventDefault()
     setLoading(true)
     try {
-      // Attempt backend auth endpoint
+      // Authenticate against backend
       const { data } = await apiClient.post('/api/v1/auth/login', { email, password })
-      const user = {
-        email,
-        full_name: 'Lead Engineer',
-        role: 'ENGINEER',
-      }
-      setAuth(user, data.access_token)
-      toast.success('Signed in successfully')
-      navigate('/dashboard')
-    } catch (err) {
-      // Fallback for offline local dev mode
-      const mockToken = 'mock-jwt-token-dev'
-      const mockUser = {
+      let user = {
         email,
         full_name: email.split('@')[0],
         role: 'ENGINEER',
       }
-      setAuth(mockUser, mockToken)
-      toast.success('Signed in (Local Mode)')
+      try {
+        const meRes = await apiClient.get('/api/v1/auth/me', {
+          headers: { Authorization: `Bearer ${data.access_token}` },
+        })
+        if (meRes.data) user = meRes.data
+      } catch {
+        // Fallback user details if /me has issue
+      }
+      setAuth(user, data.access_token, data.refresh_token)
+      toast.success('Signed in successfully')
       navigate('/dashboard')
+    } catch (err) {
+      toast.error(err.response?.data?.detail || err.message || 'Authentication failed. Please verify credentials.')
     } finally {
       setLoading(false)
     }
@@ -95,14 +94,16 @@ export default function Login() {
               </div>
             </div>
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full flex justify-center items-center gap-2 py-2.5 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 transition-colors disabled:opacity-50 cursor-pointer"
-            >
-              {loading ? 'Signing in...' : 'Sign In'}
-              <ArrowRight className="w-4 h-4" />
-            </button>
+            <div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full flex justify-center items-center gap-2 py-2.5 px-4 border border-transparent rounded-lg shadow-sm text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50 transition-colors"
+              >
+                {loading ? 'Authenticating...' : 'Sign in'}
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
           </form>
         </div>
       </div>

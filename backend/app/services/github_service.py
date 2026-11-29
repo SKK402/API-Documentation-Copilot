@@ -395,3 +395,62 @@ class GitHubService:
 
         resp = await self._request("POST", f"/repos/{owner}/{repo}/statuses/{sha}", json_data=payload)
         return resp.json()
+
+    async def get_commit(self, owner: str, repo: str, commit_sha: str) -> Dict[str, Any]:
+        """Retrieves commit metadata and file changes from GitHub API."""
+        resp = await self._request("GET", f"/repos/{owner}/{repo}/commits/{commit_sha}")
+        return resp.json()
+
+    async def get_pull_request_reviews(self, owner: str, repo: str, pull_number: int) -> List[Dict[str, Any]]:
+        """Retrieves the list of reviews submitted for a pull request."""
+        resp = await self._request("GET", f"/repos/{owner}/{repo}/pulls/{pull_number}/reviews")
+        return resp.json()
+
+    async def get_org_teams(self, org: str) -> List[Dict[str, Any]]:
+        """Lists teams in an organization that the authenticated user has access to."""
+        all_teams: List[Dict[str, Any]] = []
+        page = 1
+        per_page = 100
+        while True:
+            resp = await self._request("GET", f"/orgs/{org}/teams", params={"page": page, "per_page": per_page})
+            batch = resp.json()
+            if not batch:
+                break
+            all_teams.extend(batch)
+            if len(batch) < per_page:
+                break
+            page += 1
+        return all_teams
+
+    async def get_team_members(self, org: str, team_slug: str) -> List[Dict[str, Any]]:
+        """Lists members of an organization team."""
+        all_members: List[Dict[str, Any]] = []
+        page = 1
+        per_page = 100
+        while True:
+            resp = await self._request(
+                "GET",
+                f"/orgs/{org}/teams/{team_slug}/members",
+                params={"page": page, "per_page": per_page},
+            )
+            batch = resp.json()
+            if not batch:
+                break
+            all_members.extend(batch)
+            if len(batch) < per_page:
+                break
+            page += 1
+        return all_members
+
+    async def get_codeowners(self, owner: str, repo: str, ref: str = "main") -> Optional[str]:
+        """
+        Attempts to retrieve CODEOWNERS content from common GitHub locations:
+        .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS.
+        """
+        candidate_paths = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"]
+        for p in candidate_paths:
+            content = await self.get_file_content(owner, repo, p, ref=ref)
+            if content is not None:
+                return content
+        return None
+

@@ -8,11 +8,12 @@ from app.db.session import get_db
 from app.db.repositories.repository_repo import RepositoryRepository
 from app.db.repositories.function_repo import FunctionRepository
 from app.schemas.repository import RepositoryCreate, RepositoryOut, ScanJobOut
+from app.schemas.change import ChangeEventResponse
 from app.schemas.function import FunctionOut, FunctionListResponse
 from app.schemas.doc import DocOut, CriticFindingOut
 from app.schemas.qa import IndexStatusOut, IndexResponseOut
 from app.models.orm.repository import RepositoryStatus, Repository
-from app.models.orm.function import FunctionStatus
+from app.models.orm.function import Function, FunctionStatus
 from app.models.orm.user import User, UserRole
 from app.core.security import get_current_active_user, get_current_user_optional, require_role
 from app.services.ingestion_service import validate_git_url, execute_scan_task
@@ -37,22 +38,49 @@ def check_repo_ownership(repository: Repository, current_user: User) -> None:
         )
 
 
-@router.get("", response_model=List[RepositoryOut], summary="List all repositories")
+import math
+from app.schemas.pagination import build_pagination_metadata
+
+@router.get("", summary="List all repositories")
 async def list_repositories(
-    skip: int = Query(0, ge=0),
-    limit: int = Query(50, ge=1, le=100),
+    page: Optional[int] = Query(None, ge=1, description="Page number (1-based)"),
+    page_size: Optional[int] = Query(None, ge=1, le=100, description="Page size (10, 25, 50, max 100)"),
+    sort_by: Optional[str] = Query("name", description="Field to sort by (name, created_at, updated_at, status)"),
+    sort_order: Optional[str] = Query("asc", description="Sort direction (asc, desc)"),
+    skip: Optional[int] = Query(None, ge=0),
+    limit: Optional[int] = Query(None, ge=1, le=100),
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Returns repositories accessible to the current user.
     Enforces tenant/workspace-level isolation: Engineers see only their own repositories.
+    Supports standard pagination when page or page_size query parameters are provided.
     """
     repo = RepositoryRepository(db)
+
+    # 1. Check if server-side pagination requested
+    if page is not None or page_size is not None:
+        p = page or 1
+        ps = page_size or 10
+        offset = (p - 1) * ps
+
+        if current_user.role == UserRole.ADMIN:
+            items = await repo.list_all(skip=offset, limit=ps, sort_by=sort_by, sort_order=sort_order)
+            total = await repo.count_all()
+        else:
+            items = await repo.list_by_owner(owner_id=str(current_user.id), skip=offset, limit=ps, sort_by=sort_by, sort_order=sort_order)
+            total = await repo.count_by_owner(owner_id=str(current_user.id))
+
+        return build_pagination_metadata(items, total, p, ps)
+
+    # 2. Legacy / unpaginated mode for backward compatibility
+    effective_skip = skip or 0
+    effective_limit = limit or 50
     if current_user.role == UserRole.ADMIN:
-        items = await repo.list_all(skip=skip, limit=limit)
+        items = await repo.list_all(skip=effective_skip, limit=effective_limit)
     else:
-        items = await repo.list_by_owner(owner_id=str(current_user.id), skip=skip, limit=limit)
+        items = await repo.list_by_owner(owner_id=str(current_user.id), skip=effective_skip, limit=effective_limit)
     return items
 
 
@@ -148,13 +176,15 @@ async def trigger_scan(
 async def list_repo_functions(
     repository_id: str,
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100),
+    page_size: int = Query(10, ge=1, le=100),
+    sort_by: Optional[str] = Query("name", description="Sort by field: name, file_path, line_start, status, created_at"),
+    sort_order: Optional[str] = Query("asc", description="Sort order: asc, desc"),
     search: Optional[str] = Query(None),
     status: Optional[FunctionStatus] = Query(None),
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Lists extracted functions for a given repository with search and status filtering."""
+    """Lists extracted functions for a given repository with search, status filtering, sorting and server-side pagination."""
     repo_repo = RepositoryRepository(db)
     repo = await repo_repo.get_by_id(repository_id)
     if not repo:
@@ -169,18 +199,62 @@ async def list_repo_functions(
         limit=page_size,
         status=status,
         search=search,
+        sort_by=sort_by,
+        sort_order=sort_order,
     )
     total = await fn_repo.count_by_repo(
         repository_id=repository_id,
         status=status,
         search=search,
     )
+    total_pages = math.ceil(total / page_size) if total > 0 else 0
+    has_next = page < total_pages
+    has_previous = page > 1 and total > 0
+
     return FunctionListResponse(
         items=items,
         total=total,
         page=page,
         page_size=page_size,
+        total_pages=total_pages,
+        has_next=has_next,
+        has_previous=has_previous,
     )
+
+
+async def _enrich_function_out(fn: Function, db: AsyncSession) -> FunctionOut:
+    """Enriches FunctionOut with staleness flags, latest doc markdown, and critic confidence."""
+    out = FunctionOut.model_validate(fn)
+    out.is_stale = (fn.status == FunctionStatus.STALE)
+
+    from app.db.repositories.staleness_repo import StalenessRepository
+    staleness_repo = StalenessRepository(db)
+    active_flag = await staleness_repo.get_active_by_function(str(fn.id))
+    if active_flag:
+        out.is_stale = True
+        out.old_signature = active_flag.old_signature
+        out.new_signature = active_flag.new_signature
+        out.change_description = active_flag.change_description
+        out.active_flag = {
+            "id": str(active_flag.id),
+            "old_signature_hash": active_flag.old_signature_hash,
+            "new_signature_hash": active_flag.new_signature_hash,
+            "old_signature": active_flag.old_signature,
+            "new_signature": active_flag.new_signature,
+            "change_description": active_flag.change_description,
+            "detected_at": active_flag.detected_at.isoformat() if active_flag.detected_at else None,
+            "is_resolved": active_flag.is_resolved,
+        }
+
+    doc_repo = DocRepository(db)
+    doc = await doc_repo.get_latest_by_function(str(fn.id))
+    if doc:
+        out.latest_doc_markdown = doc.content_markdown
+        finding = await doc_repo.get_latest_critic_finding(str(doc.id))
+        if finding:
+            out.confidence = finding.confidence.value if hasattr(finding.confidence, "value") else str(finding.confidence)
+            out.unsupported_claims = finding.unsupported_claims
+    return out
 
 
 @router.get("/{repository_id}/functions/{function_id}", response_model=FunctionOut, summary="Get function details")
@@ -202,37 +276,7 @@ async def get_repo_function(
     if not fn or str(fn.repository_id) != str(repository_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Function not found")
 
-    out = FunctionOut.model_validate(fn)
-    out.is_stale = (fn.status == FunctionStatus.STALE)
-
-    from app.db.repositories.staleness_repo import StalenessRepository
-    staleness_repo = StalenessRepository(db)
-    active_flag = await staleness_repo.get_active_by_function(function_id)
-    if active_flag:
-        out.is_stale = True
-        out.old_signature = active_flag.old_signature
-        out.new_signature = active_flag.new_signature
-        out.change_description = active_flag.change_description
-        out.active_flag = {
-            "id": str(active_flag.id),
-            "old_signature_hash": active_flag.old_signature_hash,
-            "new_signature_hash": active_flag.new_signature_hash,
-            "old_signature": active_flag.old_signature,
-            "new_signature": active_flag.new_signature,
-            "change_description": active_flag.change_description,
-            "detected_at": active_flag.detected_at.isoformat() if active_flag.detected_at else None,
-            "is_resolved": active_flag.is_resolved,
-        }
-
-    doc_repo = DocRepository(db)
-    doc = await doc_repo.get_latest_by_function(function_id)
-    if doc:
-        out.latest_doc_markdown = doc.content_markdown
-        finding = await doc_repo.get_latest_critic_finding(str(doc.id))
-        if finding:
-            out.confidence = finding.confidence.value if hasattr(finding.confidence, "value") else str(finding.confidence)
-            out.unsupported_claims = finding.unsupported_claims
-    return out
+    return await _enrich_function_out(fn, db)
 
 
 @router.post("/{repository_id}/functions/{function_id}/approve", response_model=FunctionOut, summary="Approve function docs")
@@ -267,7 +311,7 @@ async def approve_function_doc(
     fn.approved_at = datetime.utcnow()
     fn.approved_by = current_user.id
     updated = await fn_repo.update(fn)
-    return updated
+    return await _enrich_function_out(updated, db)
 
 
 async def _background_generate_doc(function_id: str):
@@ -387,7 +431,7 @@ async def get_function_critic(
 async def index_repository(
     repository_id: str,
     incremental: bool = Query(True, description="Whether to perform incremental indexing"),
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -398,8 +442,7 @@ async def index_repository(
     repo = await repo_repo.get_by_id(repository_id)
     if not repo:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
-    if current_user:
-        check_repo_ownership(repo, current_user)
+    check_repo_ownership(repo, current_user)
 
     fn_repo = FunctionRepository(db)
     doc_repo = DocRepository(db)
@@ -454,7 +497,7 @@ async def index_repository(
 @router.get("/{repository_id}/index/status", response_model=IndexStatusOut, summary="Get repository vector index status")
 async def get_repo_index_status(
     repository_id: str,
-    current_user: Optional[User] = Depends(get_current_user_optional),
+    current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Retrieves current ChromaDB indexing status and count for a repository."""
@@ -462,8 +505,7 @@ async def get_repo_index_status(
     repo = await repo_repo.get_by_id(repository_id)
     if not repo:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
-    if current_user:
-        check_repo_ownership(repo, current_user)
+    check_repo_ownership(repo, current_user)
 
     status_data = get_indexing_status(repository_id)
     return IndexStatusOut(
@@ -474,4 +516,80 @@ async def get_repo_index_status(
         last_indexed_at=status_data.get("last_indexed_at"),
         error=status_data.get("error"),
     )
+
+
+@router.get("/{repository_id}/changes", response_model=List[ChangeEventResponse], summary="Get change events for a repository")
+async def get_repository_changes(
+    repository_id: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db),
+) -> List[ChangeEventResponse]:
+    """Retrieves change history for a specific repository with tenant/workspace isolation."""
+    repo_repo = RepositoryRepository(db)
+    repo = await repo_repo.get_by_id(repository_id)
+    if not repo:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
+    check_repo_ownership(repo, current_user)
+
+    from app.models.orm.change_event import ChangeEvent, ChangedFile
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+
+    offset = (page - 1) * page_size
+    stmt = (
+        select(ChangeEvent)
+        .where(ChangeEvent.repository_id == repo.id)
+        .options(
+            selectinload(ChangeEvent.changed_files).selectinload(ChangedFile.function_changes),
+            selectinload(ChangeEvent.attributions),
+        )
+        .order_by(ChangeEvent.created_at.desc())
+        .offset(offset)
+        .limit(page_size)
+    )
+    res = await db.execute(stmt)
+    events = list(res.scalars().all())
+
+    results = []
+    for ev in events:
+        p_team = "Team not identified"
+        for attr in ev.attributions:
+            if attr.team_name:
+                p_team = attr.team_name
+                break
+        func_count = sum(len(cf.function_changes) for cf in ev.changed_files)
+        results.append(
+            ChangeEventResponse(
+                id=ev.id,
+                repository_id=ev.repository_id,
+                event_type=ev.event_type,
+                delivery_id=ev.delivery_id,
+                commit_sha=ev.commit_sha,
+                base_sha=ev.base_sha,
+                pull_request_number=ev.pull_request_number,
+                pull_request_title=ev.pull_request_title,
+                pull_request_description=ev.pull_request_description,
+                github_username=ev.github_username,
+                github_user_id=ev.github_user_id,
+                developer_name=ev.developer_name,
+                commit_author_name=ev.commit_author_name,
+                commit_author_email=ev.commit_author_email,
+                commit_committer_name=ev.commit_committer_name,
+                pr_author_username=ev.pr_author_username,
+                pr_assignees=ev.pr_assignees or [],
+                pr_reviewers=ev.pr_reviewers or [],
+                github_org=ev.github_org,
+                repository_name=ev.repository_name,
+                commit_timestamp=ev.commit_timestamp,
+                merge_timestamp=ev.merge_timestamp,
+                summary=ev.summary,
+                created_at=ev.created_at,
+                primary_team_name=p_team,
+                changed_files_count=len(ev.changed_files),
+                functions_affected_count=func_count,
+            )
+        )
+    return results
 

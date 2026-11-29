@@ -21,11 +21,19 @@ CRITICAL GROUNDING RULES (NON-NEGOTIABLE):
    - Never invent default values. If the AST fact has no default value, you MUST document the default value as null / None.
    - Never invent return types. If the AST fact states the return type is "Unknown" or None, you MUST document the return type as "Unknown".
 
-2. EVIDENCE-BASED DOCUMENTATION:
+2. EVIDENCE-BASED DOCUMENTATION & QUALITY:
+   - Produce detailed, structured, genuinely useful technical documentation covering all applicable sections.
+   - Adapt documentation depth to function complexity:
+     * Simple functions: concise but complete overview, signature, parameters, return.
+     * Medium functions: detailed explanation with realistic usage examples and logic.
+     * Complex functions: comprehensive technical documentation with step-by-step internal logic, edge cases, error handling, dependencies, and side effects.
    - Do not claim behavioral capabilities or side effects without supporting evidence from the source code.
    - Exceptions: Document ONLY exceptions that are explicitly raised in the source code (e.g. `raise ValueError(...)`), documented in the existing docstring, or caught/reraised. If no exceptions are raised, provide an empty list. NEVER invent exceptions.
-   - Usage Examples: Provide practical, syntax-valid usage examples strictly adhering to the verified AST parameters. If arguments cannot be inferred with high confidence, use explicit placeholders.
+   - Usage Examples: Provide practical, syntax-valid usage examples strictly adhering to the verified AST parameters. Include async await examples for async functions. If arguments cannot be inferred with high confidence, use explicit placeholders.
    - Return Description: Provide a return description only when supported by source code evidence.
+   - Internal Logic: Describe the function's execution step by step, conditional branches, transformations, and calls without inventing unperformed operations.
+   - Dependencies & Side Effects: Document imported modules, internal function calls, database writes, file operations, or network calls ONLY when evidence exists in code.
+   - If a section cannot be supported by the source, state that information is not available or omit the section. Never use repetitive filler.
 
 3. EXPLICITLY IDENTIFY UNKNOWN INFORMATION:
    - If parameter types, return types, or edge case behaviors are unannotated or ambiguous, explicitly list them in the "unknown_fields" list.
@@ -53,6 +61,66 @@ def _normalize_fact(fact: Union[FunctionFact, Dict[str, Any]]) -> Dict[str, Any]
         return d
     else:
         raise ValueError(f"Unsupported fact type: {type(fact)}")
+
+
+def estimate_complexity(fact_dict: Dict[str, Any]) -> str:
+    """
+    Evaluates function complexity adaptively based on AST metrics:
+    - simple: concise helper, minimal logic (<= 8 lines, <= 2 params, <= 1 call)
+    - complex: substantial logic (> 25 lines, or >= 5 params, or >= 4 calls/branches)
+    - medium: standard business logic
+    """
+    line_start = fact_dict.get("line_start", 0) or 0
+    line_end = fact_dict.get("line_end", 0) or 0
+    line_count = max(0, line_end - line_start)
+    raw_params = fact_dict.get("parameters", [])
+    param_count = len(raw_params)
+    calls = fact_dict.get("calls", [])
+    call_count = len(calls)
+    snippet = fact_dict.get("source_snippet", "")
+    has_branching = any(kw in snippet for kw in ("if ", "elif ", "try:", "for ", "while ", "match "))
+
+    if line_count <= 8 and param_count <= 2 and call_count <= 1 and not has_branching:
+        return "simple"
+    elif line_count > 25 or param_count >= 5 or call_count >= 4:
+        return "complex"
+    return "medium"
+
+
+def build_signature_string(fact_dict: Dict[str, Any]) -> str:
+    """Builds authoritative Python signature string deterministically from AST facts."""
+    fn_name = fact_dict.get("name", "function")
+    is_async = fact_dict.get("is_async", False)
+    raw_params = fact_dict.get("parameters", [])
+    return_type = fact_dict.get("return_type") or "Unknown"
+
+    param_strs: List[str] = []
+    for p in raw_params:
+        if isinstance(p, dict):
+            p_name = p.get("name", "")
+            p_type = p.get("type") or p.get("type_annotation")
+            p_default = p.get("default") or p.get("default_value")
+        elif hasattr(p, "name"):
+            p_name = p.name
+            p_type = getattr(p, "type_annotation", None)
+            p_default = getattr(p, "default_value", None)
+        else:
+            p_name = str(p)
+            p_type = None
+            p_default = None
+
+        part = p_name
+        if p_type and p_type not in ("Unknown", "None", ""):
+            part += f": {p_type}"
+        if p_default is not None and str(p_default).strip() not in ("None", ""):
+            part += f" = {p_default}"
+        param_strs.append(part)
+
+    prefix = "async def " if is_async else "def "
+    sig = f"{prefix}{fn_name}({', '.join(param_strs)})"
+    if return_type and return_type not in ("Unknown", "None", ""):
+        sig += f" -> {return_type}"
+    return sig
 
 
 class PromptBuilder:
@@ -113,9 +181,13 @@ class PromptBuilder:
                 "is_keyword_only": is_kw,
             })
 
+        complexity = estimate_complexity(fact_dict)
+        signature = build_signature_string(fact_dict)
+
         # Build prompt sections
         prompt_parts: List[str] = [
             "### TASK: GENERATE GROUNDED TECHNICAL DOCUMENTATION",
+            f"Assessed Complexity: {complexity.upper()} (Depth requirement: {'concise but complete' if complexity == 'simple' else 'detailed explanation with examples' if complexity == 'medium' else 'comprehensive technical documentation'})",
             "",
             "### [IMMUTABLE AST-EXTRACTED FACTS - SOURCE OF TRUTH]",
             "The following facts are extracted deterministically by Tree-Sitter AST parser.",
@@ -123,6 +195,7 @@ class PromptBuilder:
             f"- Function Name: {fn_name}",
             f"- Class Name: {class_name if class_name else 'None (Top-level function)'}",
             f"- File Path: {file_path}",
+            f"- Complete Verified Signature: {signature}",
             f"- Is Async: {is_async}",
             f"- Is Method: {is_method}",
             f"- Decorators: {', '.join(decorators) if decorators else 'None'}",
@@ -149,31 +222,61 @@ class PromptBuilder:
             source_snippet if source_snippet else f"def {fn_name}(...): ...",
             "```",
             "",
+            "### [REQUIRED DOCUMENTATION SECTIONS]",
+            "1. Function Overview: Explain what the function does, purpose in the application, and role in module.",
+            "2. Function Signature: Complete verified signature, parameters, return type, and async status.",
+            "3. Parameters: Detailed description, data types, required/optional status, constraints.",
+            "4. Return Value: Return type, meaning, and possible return conditions.",
+            "5. Internal Logic: Execution step by step, conditional branches, calculations, and function calls.",
+            "6. Usage Examples: Valid Python example with realistic arguments (and async await if async).",
+            "7. Edge Cases: Boundary conditions, empty/null inputs, or state 'None documented'.",
+            "8. Exceptions and Error Handling: Exceptions explicitly raised or handled.",
+            "9. Dependencies and Related Functions: Imported modules, internal function calls, related classes.",
+            "10. Side Effects and Limitations: Database writes, file ops, network calls, state mutations only when supported by code.",
+            "",
             "### [REQUIRED JSON OUTPUT SCHEMA]",
             "Respond ONLY with a JSON object conforming to the following structure:",
             """{
   "function_name": "<exact function name>",
   "description": "<comprehensive explanation of what the function does based strictly on code evidence>",
+  "overview": "<detailed function overview: what it does, its purpose, its role in module, and important behavior>",
+  "signature": "<complete function signature>",
   "parameters": [
     {
       "name": "<exact parameter name from AST facts>",
       "type": "<exact type from AST facts or 'Unknown'>",
       "default": "<exact default value from AST facts or null if none>",
+      "required": <true if no default value, false otherwise>,
+      "constraints": "<constraints, accepted values, or null if none established by source>",
       "description": "<functional description of parameter role and purpose based on code evidence>"
     }
   ],
   "return_type": "<exact return type from AST facts or 'Unknown'>",
   "return_description": "<description of returned value, or null if void/unsupported>",
+  "internal_logic": [
+    "<step 1 in execution, describing conditional branches, transformations, or calls>",
+    "<step 2 ...>"
+  ],
+  "usage_example": "<clean, executable Python code snippet demonstrating invocation using only verified facts>",
+  "edge_cases": [
+    "<boundary condition, null input behavior, or edge case handled by code>"
+  ],
   "exceptions": [
     {
       "exception_type": "<exact Exception class name raised in code, e.g. ValueError>",
       "condition": "<exact conditions under which this exception is raised>"
     }
   ],
-  "usage_example": "<clean, executable Python code snippet demonstrating invocation using only verified facts>",
+  "dependencies": [
+    "<relevant imported module or internal function call verified in code>"
+  ],
+  "side_effects": [
+    "<database writes, file ops, network calls, or state mutations supported by code, or 'None'>"
+  ],
   "unknown_fields": [
     "<list of unannotated parameters, unannotated return types, or unknown behaviors>"
-  ]
+  ],
+  "complexity_level": "<simple | medium | complex>"
 }""",
         ])
 

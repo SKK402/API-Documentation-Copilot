@@ -1,17 +1,19 @@
 import { useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { Search, Filter, Code, ArrowLeft, RefreshCw, FileText, CheckCircle2, AlertTriangle } from 'lucide-react'
+import { Search, Filter, Code, ArrowLeft, RefreshCw, AlertTriangle } from 'lucide-react'
 import { useFunctions } from '../hooks/useFunctions'
+import Pagination from '../components/common/Pagination'
 
 export default function FunctionList() {
   const { repoId } = useParams()
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
 
-  const { functions, total, loading, refetch } = useFunctions(repoId, {
+  const { functions, total, totalPages, hasNext, hasPrevious, loading, refetch } = useFunctions(repoId, {
     page,
-    pageSize: 20,
+    pageSize,
     search,
     status: statusFilter,
   })
@@ -162,6 +164,22 @@ export default function FunctionList() {
           </div>
         )}
       </div>
+
+      {/* Pagination */}
+      <Pagination
+        page={page}
+        pageSize={pageSize}
+        total={total}
+        totalPages={totalPages}
+        hasNext={hasNext}
+        hasPrevious={hasPrevious}
+        onPageChange={(p) => setPage(p)}
+        onPageSizeChange={(sz) => {
+          setPageSize(sz)
+          setPage(1)
+        }}
+        loading={loading}
+      />
     </div>
   )
 }

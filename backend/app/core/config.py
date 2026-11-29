@@ -41,6 +41,49 @@ class Settings(BaseSettings):
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
 
+    def validate_credentials(self) -> dict:
+        """
+        Validates the configuration of essential and optional credentials
+        without exposing secret values.
+        """
+        issues: List[str] = []
+        status_map: dict = {}
+
+        # LLM Credential check
+        if self.LLM_PROVIDER == "anthropic":
+            if not self.ANTHROPIC_API_KEY:
+                issues.append("ANTHROPIC_API_KEY is not configured. Live Claude generation is unavailable.")
+                status_map["llm_provider"] = "anthropic (KEY MISSING)"
+            else:
+                status_map["llm_provider"] = "anthropic (CONFIGURED)"
+        elif self.LLM_PROVIDER == "openai":
+            if not self.OPENAI_API_KEY:
+                issues.append("OPENAI_API_KEY is not configured. Live OpenAI generation is unavailable.")
+                status_map["llm_provider"] = "openai (KEY MISSING)"
+            else:
+                status_map["llm_provider"] = "openai (CONFIGURED)"
+        else:
+            status_map["llm_provider"] = f"{self.LLM_PROVIDER} (CUSTOM)"
+
+        # GitHub Credential check
+        if not self.GITHUB_TOKEN:
+            issues.append("GITHUB_TOKEN is not configured. Live PR commenting is disabled; API rate limit is 60 req/hr unauthenticated.")
+            status_map["github_token"] = "NOT CONFIGURED (Unauthenticated)"
+        else:
+            status_map["github_token"] = "CONFIGURED"
+
+        # Secret Key check
+        if self.ENVIRONMENT == "production":
+            if not self.SECRET_KEY or "change-me" in self.SECRET_KEY.lower():
+                issues.append("SECRET_KEY is using a default development placeholder. Must set a secure 32-byte key in production.")
+                status_map["secret_key"] = "INSECURE_DEFAULT"
+            else:
+                status_map["secret_key"] = "CONFIGURED"
+        else:
+            status_map["secret_key"] = "DEVELOPMENT"
+
+        return {"status": status_map, "issues": issues}
+
 
 settings = Settings()
 

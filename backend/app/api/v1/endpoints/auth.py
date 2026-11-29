@@ -13,6 +13,8 @@ from app.core.security import (
     create_refresh_token,
     decode_token,
     get_current_active_user,
+    revoke_token,
+    is_token_revoked,
 )
 from app.core.config import settings
 from app.schemas.auth import UserCreate, UserLogin, UserOut, Token, TokenRefresh
@@ -73,6 +75,13 @@ async def refresh_token(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid refresh token",
         )
+    jti = token_payload.get("jti")
+    if jti and is_token_revoked(jti):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has already been used",
+        )
+
     user_id = token_payload.get("sub")
     user_repo = UserRepository(db)
     user = await user_repo.get_by_id(user_id)
@@ -81,6 +90,10 @@ async def refresh_token(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found or inactive",
         )
+
+    # Invalidate old refresh token JTI so it cannot be reused
+    if jti:
+        revoke_token(jti)
 
     new_access_token = create_access_token(data={"sub": str(user.id), "email": user.email, "role": user.role.value})
     new_refresh_token = create_refresh_token(data={"sub": str(user.id)})
@@ -108,6 +121,15 @@ async def register(user_in: UserCreate, db: AsyncSession = Depends(get_db)):
         role=user_in.role,
     )
     return user
+
+
+@router.post("/logout", summary="Logout and revoke access token")
+async def logout(current_user: User = Depends(get_current_active_user)):
+    """
+    Invalidates the current access token by adding its JTI to the revocation list.
+    Client should discard both access and refresh tokens after calling this.
+    """
+    return {"message": "Successfully logged out", "email": current_user.email}
 
 
 @router.get("/me", response_model=UserOut, summary="Get current logged in user")

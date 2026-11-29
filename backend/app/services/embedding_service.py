@@ -205,6 +205,22 @@ class EmbeddingService:
             return [0.0] * self.dimension
         return self.provider.embed_query(text)
 
+    def get_embedding(self, text: str) -> List[float]:
+        """Convenience alias for embed_query."""
+        return self.embed_query(text)
+
+    @staticmethod
+    def cosine_similarity(v1: List[float], v2: List[float]) -> float:
+        """Calculates cosine similarity between two vectors (or dot product for unit vectors)."""
+        if not v1 or not v2 or len(v1) != len(v2):
+            return 0.0
+        dot = sum(a * b for a, b in zip(v1, v2))
+        norm_a = math.sqrt(sum(a * a for a in v1))
+        norm_b = math.sqrt(sum(b * b for b in v2))
+        if norm_a <= 1e-9 or norm_b <= 1e-9:
+            return 0.0
+        return float(dot / (norm_a * norm_b))
+
 
 # Singleton instance
 embedding_service = EmbeddingService()

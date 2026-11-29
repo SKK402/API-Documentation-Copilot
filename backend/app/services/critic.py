@@ -9,6 +9,7 @@ import ast
 import json
 import logging
 import re
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
@@ -43,12 +44,18 @@ class ClaimFinding(BaseModel):
 class ParsedMarkdownDoc(BaseModel):
     """Parsed structured elements from a generated Markdown document."""
     function_name: str = ""
+    overview: str = ""
     description: str = ""
+    signature: str = ""
     parameters: List[Dict[str, Optional[str]]] = Field(default_factory=list)
     return_type: str = "Unknown"
     return_description: Optional[str] = None
-    exceptions: List[Dict[str, str]] = Field(default_factory=list)
+    internal_logic: List[str] = Field(default_factory=list)
     usage_example: Optional[str] = None
+    edge_cases: List[str] = Field(default_factory=list)
+    exceptions: List[Dict[str, str]] = Field(default_factory=list)
+    dependencies: List[str] = Field(default_factory=list)
+    side_effects: List[str] = Field(default_factory=list)
     unknown_fields: List[str] = Field(default_factory=list)
 
 
@@ -110,8 +117,20 @@ def parse_markdown_documentation(markdown_text: str) -> ParsedMarkdownDoc:
         header_line, _, body = sec.partition("\n")
         header = header_line.strip().lower()
 
-        if "description" in header:
+        if "function overview" in header or "overview" in header:
+            parsed.overview = body.strip()
+            if not parsed.description:
+                parsed.description = body.strip()
+
+        elif "description" in header:
             parsed.description = body.strip()
+
+        elif "signature" in header:
+            code_block_match = re.search(r"```(?:python)?\s*([\s\S]*?)\s*```", body)
+            if code_block_match:
+                parsed.signature = code_block_match.group(1).strip()
+            else:
+                parsed.signature = body.strip()
 
         elif "parameter" in header:
             # Parse markdown table rows
@@ -153,6 +172,25 @@ def parse_markdown_documentation(markdown_text: str) -> ParsedMarkdownDoc:
                 if "no return description supported" not in desc_text.lower():
                     parsed.return_description = desc_text
 
+        elif "internal logic" in header or "implementation" in header:
+            logic_lines = [
+                re.sub(r"^\d+\.\s+|^-\s+", "", l).strip()
+                for l in body.splitlines()
+                if re.match(r"^\d+\.\s+|^-\s+", l.strip())
+            ]
+            if logic_lines:
+                parsed.internal_logic = logic_lines
+            elif "no complex branching" not in body.lower():
+                parsed.internal_logic = [body.strip()]
+
+        elif "edge cases" in header:
+            ec_lines = [
+                re.sub(r"^-\s+", "", l).strip()
+                for l in body.splitlines()
+                if l.strip().startswith("-")
+            ]
+            parsed.edge_cases = ec_lines
+
         elif "exception" in header:
             # Parse listed exceptions: - **`ValueError`**: condition
             exc_matches = re.finditer(r"-\s+\*\*`?([a-zA-Z0-9_]+)`?\*\*:\s+(.*)", body)
@@ -160,6 +198,22 @@ def parse_markdown_documentation(markdown_text: str) -> ParsedMarkdownDoc:
                 exc_type = m.group(1).strip()
                 cond = m.group(2).strip()
                 parsed.exceptions.append({"type": exc_type, "condition": cond})
+
+        elif "dependencies" in header or "related functions" in header:
+            dep_lines = [
+                re.sub(r"^-\s+", "", l).strip().replace("`", "")
+                for l in body.splitlines()
+                if l.strip().startswith("-")
+            ]
+            parsed.dependencies = dep_lines
+
+        elif "side effects" in header or "limitations" in header:
+            se_lines = [
+                re.sub(r"^-\s+", "", l).strip()
+                for l in body.splitlines()
+                if l.strip().startswith("-")
+            ]
+            parsed.side_effects = se_lines
 
         elif "usage example" in header:
             code_block_match = re.search(r"```(?:python)?\s*([\s\S]*?)\s*```", body)
@@ -479,6 +533,89 @@ class DocumentationCritic:
                 else:
                     supported_count += 1
 
+        # -------------------------------------------------------------------
+        # 7. Dependencies and Internal Calls Check
+        # -------------------------------------------------------------------
+        calls_lower = [c.lower() for c in fact_dict.get("calls", [])]
+        source_lower = source_snippet.lower()
+        evidence_lower = evidence_text.lower()
+
+        if parsed_doc.dependencies:
+            for dep in parsed_doc.dependencies:
+                dep_clean = dep.strip().lower()
+                # Ignore generic placeholder or note
+                if any(phrase in dep_clean for phrase in ("no external calls", "no module dependencies", "none detected")):
+                    supported_count += 1
+                    continue
+                # If dependency names a specific call or module, verify code evidence
+                words = re.findall(r"[a-zA-Z0-9_]{3,}", dep_clean)
+                has_dep_evidence = any(w in evidence_lower for w in words) if words else True
+                if not has_dep_evidence:
+                    all_passed = False
+                    unsupported.append(
+                        ClaimFinding(
+                            claim=f"Dependency '{dep}'",
+                            is_supported=False,
+                            explanation=f"Dependency or internal call '{dep}' is not referenced in source code or calls.",
+                        )
+                    )
+                else:
+                    supported_count += 1
+
+        # -------------------------------------------------------------------
+        # 8. Side Effects Verification
+        # -------------------------------------------------------------------
+        if parsed_doc.side_effects:
+            for se in parsed_doc.side_effects:
+                se_clean = se.strip().lower()
+                if any(phrase in se_clean for phrase in ("pure function", "no side effects", "no external side effects", "without external side effects")):
+                    supported_count += 1
+                    continue
+
+                # Check database writes
+                if any(w in se_clean for w in ("database write", "inserts into", "persists to sql", "save to db")):
+                    if not any(w in source_lower for w in ("db", "session", "commit", "insert", "save")):
+                        all_passed = False
+                        unsupported.append(
+                            ClaimFinding(
+                                claim=f"Side effect '{se}'",
+                                is_supported=False,
+                                explanation=f"Documentation claims database side effect '{se}', but source code contains no database write operations.",
+                            )
+                        )
+                    else:
+                        supported_count += 1
+
+                # Check file operations
+                elif any(w in se_clean for w in ("file write", "writes to disk", "creates file")):
+                    if not any(w in source_lower for w in ("open", "write", "pathlib", "mkdir")):
+                        all_passed = False
+                        unsupported.append(
+                            ClaimFinding(
+                                claim=f"Side effect '{se}'",
+                                is_supported=False,
+                                explanation=f"Documentation claims file write side effect '{se}', but source code has no file I/O operations.",
+                            )
+                        )
+                    else:
+                        supported_count += 1
+
+                # Check network calls
+                elif any(w in se_clean for w in ("network call", "http request", "api call", "webhook")):
+                    if not any(w in source_lower for w in ("http", "requests", "httpx", "urllib", "socket", "client.")):
+                        all_passed = False
+                        unsupported.append(
+                            ClaimFinding(
+                                claim=f"Side effect '{se}'",
+                                is_supported=False,
+                                explanation=f"Documentation claims network side effect '{se}', but source code has no network call operations.",
+                            )
+                        )
+                    else:
+                        supported_count += 1
+                else:
+                    supported_count += 1
+
         return unsupported, supported_count, all_passed
 
     async def verify_semantic_claims(
@@ -597,6 +734,28 @@ class DocumentationCritic:
         # 2. Return description supportedness
         if parsed_doc.return_description:
             supported_count += 1
+
+        # 3. Check internal logic steps supportedness
+        for step in parsed_doc.internal_logic:
+            step_lower = step.lower()
+            if any(k in step_lower for k in payment_keywords) and not any(k in source_code for k in payment_keywords):
+                unsupported.append(
+                    ClaimFinding(
+                        claim=f"Internal logic: {step}",
+                        is_supported=False,
+                        explanation=f"Internal logic step claims payment processing ('{step}'), but source code contains no payment logic.",
+                    )
+                )
+            elif any(k in step_lower for k in db_keywords) and not any(k in source_code for k in ["db", "session", "commit", "insert", "save"]):
+                unsupported.append(
+                    ClaimFinding(
+                        claim=f"Internal logic: {step}",
+                        is_supported=False,
+                        explanation=f"Internal logic step claims database persistence ('{step}'), but source code contains no database operations.",
+                    )
+                )
+            else:
+                supported_count += 1
 
         return unsupported, supported_count
 

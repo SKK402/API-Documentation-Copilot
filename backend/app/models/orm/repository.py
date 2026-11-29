@@ -35,4 +35,6 @@ class Repository(Base):
     owner = relationship("User", back_populates="repositories")
     functions = relationship("Function", back_populates="repository", cascade="all, delete-orphan")
     qa_sessions = relationship("QASession", back_populates="repository", cascade="all, delete-orphan")
+    team_ownerships = relationship("TeamRepositoryOwnership", back_populates="repository", cascade="all, delete-orphan")
+    change_events = relationship("ChangeEvent", back_populates="repository", cascade="all, delete-orphan")
 

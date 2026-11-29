@@ -20,8 +20,9 @@ export function useQA() {
     } catch (err) {
       // Fallback to legacy path if query parameter is not supported by legacy backend
       try {
-        const { data } = await QAService.getSession(repoId)
-      } catch (inner) {
+        const sessionData = await QAService.getSession(repoId)
+        if (sessionData) setSessions([sessionData])
+      } catch (_inner) {
         // Ignore initial history failure
       }
     }

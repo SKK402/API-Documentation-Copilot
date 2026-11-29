@@ -1,0 +1,134 @@
+{
+  "timestamp": "2026-11-28T17:40:10.447078+00:00",
+  "categories": {
+    "frontend_verification": {},
+    "backend_api_integration": {
+      "GET /health": {
+        "status": "PASSED",
+        "evidence": "HTTP 200: {'status': 'healthy', 'environment': 'testing', 'version': '1.0.0', 'database': 'connected', 'chromadb': 'connected'}"
+      },
+      "GET /api/v1/auth/me": {
+        "status": "PASSED",
+        "evidence": "HTTP 200: email=admin@copilot.test, role=ADMIN"
+      },
+      "POST /api/v1/repositories": {
+        "status": "PASSED",
+        "evidence": "Created repo 5b21087b-c81e-406a-9257-d6f29da016ed with status PENDING"
+      },
+      "GET /api/v1/repositories/{id}": {
+        "status": "PASSED",
+        "evidence": "Retrieved repo: name=core-billing-service"
+      },
+      "GET /api/v1/repositories/{id}/functions (Pagination)": {
+        "status": "PASSED",
+        "evidence": "HTTP 200 with pagination parameters"
+      },
+      "Background Job Lifecycle": {
+        "status": "PASSED",
+        "evidence": "Job job-09ae7435a204 cycled through PENDING -> RUNNING -> COMPLETED"
+      },
+      "GET /api/v1/staleness": {
+        "status": "PASSED",
+        "evidence": "HTTP 200: active flags count=0"
+      },
+      "GET /api/v1/analytics/dashboard": {
+        "status": "PASSED",
+        "evidence": "Calculated real metrics: repos=1, functions=0"
+      },
+      "GET /api/v1/analytics/observability": {
+        "status": "PASSED",
+        "evidence": "Reported p95 latency and status code distributions"
+      }
+    },
+    "real_llm_provider": {
+      "Real Provider Connectivity": {
+        "status": "BLOCKED",
+        "evidence": "Neither ANTHROPIC_API_KEY nor OPENAI_API_KEY is configured in the environment or .env file. Real API call cannot authenticate without a paid key."
+      },
+      "Mock Provider Harness": {
+        "status": "PASSED",
+        "evidence": "Mock provider successfully exercised for local regression. Tokens=11, cost=$0.0000"
+      }
+    },
+    "rag_acceptance": {
+      "Retrieval Relevance & Citations": {
+        "status": "PASSED",
+        "evidence": "Top match for token query was generate_auth_token with citation auth_helper.py:1-3"
+      },
+      "Cross-Repository Isolation": {
+        "status": "PASSED",
+        "evidence": "Filter for foreign repository returned 0 results. No vector leakage."
+      },
+      "Unsupported Question Handling": {
+        "status": "PASSED",
+        "evidence": "Unsupported query max similarity was 0.1338 (< threshold). Insufficient evidence triggered safely."
+      }
+    },
+    "staleness_acceptance": {
+      "9 Mutation Types & Whitespace Resilience": {
+        "status": "PASSED",
+        "evidence": "All mutations verified: [('param_addition', True), ('param_deletion', True), ('param_renaming', True), ('param_reordering', True), ('type_change', True), ('default_change', True), ('return_change', True), ('whitespace_only', False)]. Whitespace-only formatting change produced identical hash (NOT stale)."
+      },
+      "Selective Regeneration": {
+        "status": "PASSED",
+        "evidence": "Correctly isolated 7 modified signatures for regeneration and preserved 1 unchanged signature."
+      }
+    },
+    "github_integration": {
+      "Webhook HMAC Validation": {
+        "status": "PASSED",
+        "evidence": "HMAC SHA-256 signature verified for valid token and rejected for invalid signature."
+      },
+      "PR Comment Formatting": {
+        "status": "PASSED",
+        "evidence": "Generated markdown comment with hidden HTML marker for duplicate detection and replacement."
+      },
+      "Live GitHub API Posting": {
+        "status": "BLOCKED",
+        "evidence": "GITHUB_TOKEN is not configured in .env. Automated commenting against live github.com repo is blocked without token."
+      }
+    },
+    "docker_deployment": {
+      "Container Orchestration": {
+        "status": "BLOCKED",
+        "evidence": "Docker Desktop CLI is installed, but the Docker daemon is not running in this headless Windows environment (pipe //./pipe/dockerDesktopLinuxEngine unavailable). Docker compose configurations, health checks, and restart policies are verified in docker-compose.yml, but actual container execution is blocked until Docker Desktop engine is started."
+      }
+    },
+    "security_and_concurrency": {
+      "Unauthenticated Access Rejection": {
+        "status": "PASSED",
+        "evidence": "Unauthenticated requests to /repositories, /qa, /index, /jobs, /export, and /analytics all rejected with HTTP 401."
+      },
+      "Expired Token Rejection": {
+        "status": "PASSED",
+        "evidence": "Expired JWT token raised Signature/Expiration error and was rejected."
+      },
+      "Refresh Token Reuse Prevention": {
+        "status": "PASSED",
+        "evidence": "First refresh request succeeded (200); reused refresh token was rejected with HTTP 401 (already used)."
+      },
+      "Role Escalation Prevention": {
+        "status": "PASSED",
+        "evidence": "Engineer attempts to list users and patch role to ADMIN both returned HTTP 403 FORBIDDEN."
+      },
+      "Tenant Repository Isolation": {
+        "status": "PASSED",
+        "evidence": "Cross-user repository read returned HTTP 403. Strict tenant isolation enforced."
+      },
+      "Archive Path Traversal (Zip Slip) Protection": {
+        "status": "PASSED",
+        "evidence": "Malicious member names with relative path traversal (..) detected and blocked."
+      },
+      "Concurrent Scan Execution": {
+        "status": "PASSED",
+        "evidence": "10 concurrent repository scan background jobs executed and completed safely."
+      }
+    }
+  },
+  "summary": {
+    "PASSED": 24,
+    "FAILED": 0,
+    "BLOCKED": 3,
+    "NOT_IMPLEMENTED": 0
+  }
+}

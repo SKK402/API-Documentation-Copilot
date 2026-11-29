@@ -15,11 +15,13 @@ os.environ["ENVIRONMENT"] = "testing"
 os.environ["SECRET_KEY"] = "test-secret-key-for-unit-testing-32-chars-minimum"
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 os.environ["SYNC_DATABASE_URL"] = "sqlite:///:memory:"
+os.environ["GITHUB_WEBHOOK_SECRET"] = ""
 
 from app.core.config import settings
 settings.ENVIRONMENT = "testing"
 settings.DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 settings.SYNC_DATABASE_URL = "sqlite:///:memory:"
+settings.GITHUB_WEBHOOK_SECRET = ""
 
 from app.main import app as fastapi_app
 from app.db.base import Base
@@ -79,6 +81,7 @@ async def client(db_session):
 
     async def override_get_current_user():
         from app.models.orm.user import User, UserRole
+        from datetime import datetime, timezone
         import uuid
         return User(
             id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
@@ -87,6 +90,7 @@ async def client(db_session):
             full_name="System Administrator",
             role=UserRole.ADMIN,
             is_active=True,
+            created_at=datetime.now(timezone.utc),
         )
 
     fastapi_app.dependency_overrides[get_db] = override_get_db

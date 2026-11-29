@@ -176,6 +176,7 @@ async def export_function_markdown(
 # ---------------------------------------------------------------------------
 
 @router.get("/repositories/{repository_id}/markdown", summary="Export entire repository documentation as Markdown")
+@router.get("/markdown/{repository_id}", include_in_schema=False)
 async def export_repository_markdown_get(
     repository_id: str,
     include_stale: bool = True,
@@ -232,6 +233,7 @@ async def export_repository_markdown_post(
 # ---------------------------------------------------------------------------
 
 @router.get("/repositories/{repository_id}/openapi.json", summary="Export grounded OpenAPI 3.0 JSON specification")
+@router.get("/openapi/{repository_id}", include_in_schema=False)
 async def export_repository_openapi(
     repository_id: str,
     current_user: User = Depends(get_current_active_user),
@@ -262,6 +264,7 @@ async def export_repository_openapi(
 # ---------------------------------------------------------------------------
 
 @router.get("/repositories/{repository_id}/report.pdf", summary="Export professional PDF documentation verification report")
+@router.get("/pdf/{repository_id}", include_in_schema=False)
 async def export_repository_pdf_report(
     repository_id: str,
     current_user: User = Depends(get_current_active_user),

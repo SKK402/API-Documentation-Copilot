@@ -7,6 +7,15 @@ from app.models.orm.critic_finding import CriticFinding, ConfidenceLevel
 from app.models.orm.staleness_flag import StalenessFlag
 from app.models.orm.qa_session import QASession
 from app.models.orm.citation import Citation
+from app.models.orm.team import Team, TeamMembership, TeamRepositoryOwnership
+from app.models.orm.change_event import (
+    ChangeEvent,
+    ChangedFile,
+    FunctionChangeRecord,
+    ChangeAttribution,
+    PullRequestReview,
+    TeamAttributionAudit,
+)
 
 __all__ = [
     "User", "UserRole",
@@ -17,5 +26,8 @@ __all__ = [
     "StalenessFlag",
     "QASession",
     "Citation",
+    "Team", "TeamMembership", "TeamRepositoryOwnership",
+    "ChangeEvent", "ChangedFile", "FunctionChangeRecord",
+    "ChangeAttribution", "PullRequestReview", "TeamAttributionAudit",
 ]
 

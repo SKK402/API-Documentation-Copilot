@@ -44,6 +44,7 @@ class Function(Base):
     repository = relationship("Repository", back_populates="functions")
     generated_docs = relationship("GeneratedDoc", back_populates="function", cascade="all, delete-orphan")
     staleness_flags = relationship("StalenessFlag", back_populates="function", cascade="all, delete-orphan")
+    change_records = relationship("FunctionChangeRecord", back_populates="function")
 
     @property
     def is_stale(self) -> bool:

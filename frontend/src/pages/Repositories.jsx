@@ -1,12 +1,18 @@
 import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
-import { GitBranch, Plus, Play, RefreshCw, ExternalLink, Code2, AlertTriangle, RotateCw, Download, FileText } from 'lucide-react'
+import { GitBranch, Plus, Play, RefreshCw, Code2, AlertTriangle, RotateCw, Download } from 'lucide-react'
 import { useRepositories } from '../hooks/useRepositories'
 import { StalenessService, ExportService } from '../services/apiService'
+import Pagination from '../components/common/Pagination'
 import toast from 'react-hot-toast'
 
 export default function Repositories() {
-  const { repositories, loading, fetchRepositories, registerRepository, triggerScan } = useRepositories()
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
+  const { repositories, total, totalPages, hasNext, hasPrevious, loading, fetchRepositories, registerRepository, triggerScan } = useRepositories({
+    page,
+    pageSize,
+  })
   const [showModal, setShowModal] = useState(false)
   const [formData, setFormData] = useState({
     name: '',
@@ -48,7 +54,9 @@ export default function Repositories() {
         try {
           const flags = await StalenessService.listByRepo(repo.id, false)
           counts[repo.id] = flags.length
-        } catch {}
+        } catch (_err) {
+          counts[repo.id] = 0
+        }
       }
       setStaleCounts(counts)
     }
@@ -245,6 +253,22 @@ export default function Repositories() {
           ))}
         </div>
       )}
+
+      {/* Pagination */}
+      <Pagination
+        page={page}
+        pageSize={pageSize}
+        total={total}
+        totalPages={totalPages}
+        hasNext={hasNext}
+        hasPrevious={hasPrevious}
+        onPageChange={(p) => setPage(p)}
+        onPageSizeChange={(sz) => {
+          setPageSize(sz)
+          setPage(1)
+        }}
+        loading={loading}
+      />
 
       {/* Modal: Register Repository */}
       {showModal && (

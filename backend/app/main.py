@@ -11,6 +11,10 @@ from app.core.logging_config import setup_logging, get_logger
 from app.db.session import get_db, engine
 from app.services.chroma_service import check_chroma_health
 from app.api.v1.api import api_router
+from app.core.rate_limit import limiter
+from app.core.observability import RequestObservabilityMiddleware
+from slowapi.errors import RateLimitExceeded
+from slowapi import _rate_limit_exceeded_handler
 
 logger = get_logger(__name__)
 
@@ -20,6 +24,14 @@ async def lifespan(app: FastAPI):
     # Startup
     setup_logging()
     logger.info("Starting API Documentation Copilot backend", environment=settings.ENVIRONMENT)
+
+    # Validate startup credentials and emit clear advisories
+    cred_report = settings.validate_credentials()
+    if cred_report.get("issues"):
+        for issue in cred_report["issues"]:
+            logger.warning("Startup configuration advisory", advisory=issue)
+    else:
+        logger.info("Startup credentials validated successfully")
     if settings.ENVIRONMENT != "testing":
         try:
             # Pre-warm ChromaDB client
@@ -45,6 +57,10 @@ app = FastAPI(
     openapi_url="/openapi.json",
     lifespan=lifespan,
 )
+
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_middleware(RequestObservabilityMiddleware)
 
 # Configure CORS
 origins = settings.CORS_ORIGINS or ["http://localhost:3000", "http://localhost:5173", "http://localhost:80"]

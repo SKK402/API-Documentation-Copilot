@@ -35,6 +35,16 @@ class RepositoryOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class RepositoryListResponse(BaseModel):
+    items: list[RepositoryOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int = 0
+    has_next: bool = False
+    has_previous: bool = False
+
+
 class ScanJobOut(BaseModel):
     job_id: str
     repository_id: str

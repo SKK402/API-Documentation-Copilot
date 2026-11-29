@@ -593,6 +593,66 @@ class PRVerifier:
             generate_docs=generate_docs,
         )
 
+        # 5.1 Record change event and team attribution in DB if session provided
+        if db_session and db_repo:
+            try:
+                from app.services.change_tracker_service import ChangeTrackerService
+                from app.services.ast_change_detector import ASTChangeDetector
+                import datetime
+
+                tracker = ChangeTrackerService(db_session)
+                pr_user = pr_data.get("user") or {}
+                assignees = [a.get("login") for a in (pr_data.get("assignees") or []) if a.get("login")]
+                reviewers = [r.get("login") for r in (pr_data.get("requested_reviewers") or []) if r.get("login")]
+
+                change_event = await tracker.get_or_create_change_event(
+                    repository_id=db_repo.id,
+                    event_type="PULL_REQUEST",
+                    repository_name=f"{owner}/{repo}",
+                    commit_sha=head_sha,
+                    base_sha=base_ref,
+                    pull_request_number=pull_number,
+                    pull_request_title=pr_data.get("title"),
+                    pull_request_description=pr_data.get("body"),
+                    github_username=pr_user.get("login"),
+                    github_user_id=str(pr_user.get("id")) if pr_user.get("id") else None,
+                    developer_name=pr_user.get("name") or pr_user.get("login"),
+                    pr_author_username=pr_user.get("login"),
+                    pr_assignees=assignees,
+                    pr_reviewers=reviewers,
+                    github_org=owner,
+                    summary=f"PR #{pull_number}: {pr_data.get('title', '')}",
+                )
+
+                file_details = []
+                for fn in file_names:
+                    old_c = base_sources.get(fn)
+                    new_c = head_sources.get(fn)
+                    fdetail = ASTChangeDetector.analyze_file_changes(fn, old_c, new_c)
+                    file_details.append(fdetail)
+
+                doc_impact_map = {}
+                for fn_res in report.functions:
+                    doc_impact_map[f"{fn_res.file_path}:{fn_res.name}"] = {
+                        "became_stale": fn_res.is_stale,
+                        "regenerated": fn_res.generated_doc_status == "GENERATED",
+                        "new_confidence": fn_res.critic_confidence,
+                        "critic_result": {
+                            "confidence": fn_res.critic_confidence,
+                            "unsupported_claims": fn_res.unsupported_claims,
+                            "deterministic_checks_passed": fn_res.deterministic_checks_passed,
+                        },
+                        "approval_status": "REVIEW" if fn_res.is_stale else "UP_TO_DATE",
+                    }
+
+                await tracker.record_file_and_function_changes(
+                    change_event=change_event,
+                    file_changes=file_details,
+                    doc_impact_map=doc_impact_map,
+                )
+            except Exception as trk_err:
+                logger.warning(f"Could not record change event in DB: {trk_err}", exc_info=True)
+
         # 6. Post or update PR comment (idempotent, avoids duplicate bot spam)
         if post_comment:
             try:

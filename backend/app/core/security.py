@@ -8,8 +8,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.db.session import get_db
 
+import uuid
+
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 oauth2_scheme_optional = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
+
+# In-memory store of consumed/revoked refresh token JTIs to prevent reuse
+_revoked_token_jtis: set[str] = set()
+
+
+def revoke_token(jti: str) -> None:
+    """Marks a token JTI as revoked/consumed to prevent replay/reuse."""
+    if jti:
+        _revoked_token_jtis.add(jti)
+
+
+def is_token_revoked(jti: str) -> bool:
+    """Checks if a token JTI has been consumed or revoked."""
+    if not jti:
+        return False
+    return jti in _revoked_token_jtis
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -36,7 +54,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
 def create_refresh_token(data: dict) -> str:
     to_encode = data.copy()
     expire = datetime.utcnow() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
-    to_encode.update({"exp": expire, "type": "refresh"})
+    to_encode.update({"exp": expire, "type": "refresh", "jti": str(uuid.uuid4())})
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 

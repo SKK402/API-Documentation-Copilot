@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.session import get_db
+from app.db.session import get_db, AsyncSessionLocal
 from app.db.repositories.staleness_repo import StalenessRepository
 from app.db.repositories.repository_repo import RepositoryRepository
 from app.db.repositories.function_repo import FunctionRepository
@@ -76,7 +76,7 @@ async def list_staleness_flags(
     if repository_id:
         repo = await repo_repo.get_by_id(repository_id)
         if not repo:
-            raise HTTPException(status_code=status_code.HTTP_404_NOT_FOUND if 'status_code' in globals() else 404, detail="Repository not found")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
         if str(repo.owner_id) != str(current_user.id) and current_user.role not in (
             UserRole.ADMIN,
             UserRole.TECH_LEAD,
@@ -88,6 +88,8 @@ async def list_staleness_flags(
         if current_user.role not in (UserRole.ADMIN, UserRole.TECH_LEAD):
             user_repos = await repo_repo.list_by_owner(str(current_user.id))
             repo_ids = [r.id for r in user_repos]
+            if not repo_ids:
+                return []
             query = query.where(Function.repository_id.in_(repo_ids))
 
     if is_resolved is not None:
@@ -135,6 +137,8 @@ async def list_stale_functions(
         if current_user.role not in (UserRole.ADMIN, UserRole.TECH_LEAD):
             user_repos = await repo_repo.list_by_owner(str(current_user.id))
             repo_ids = [r.id for r in user_repos]
+            if not repo_ids:
+                return []
             query = query.where(Function.repository_id.in_(repo_ids))
 
     if target_status:
@@ -427,19 +431,32 @@ async def bulk_regenerate_repository(
 
     regenerated = 0
     failed = 0
+    skipped = 0
     details = []
 
     for flag in unresolved_flags:
-        fn = await fn_repo.get_by_id(str(flag.function_id))
-        if not fn:
-            continue
+        fn_id_str = str(flag.function_id)
+        fn_name = "unknown"
         try:
-            await _regenerate_function_core(fn, flag, db, user_id=str(current_user.id))
-            regenerated += 1
-            details.append({"function_id": str(fn.id), "name": fn.name, "status": "SUCCESS"})
+            async with AsyncSessionLocal() as fn_db:
+                inner_fn_repo = FunctionRepository(fn_db)
+                inner_staleness_repo = StalenessRepository(fn_db)
+                fn = await inner_fn_repo.get_by_id(fn_id_str)
+                if not fn:
+                    skipped += 1
+                    continue
+                fn_name = fn.name
+                # Retrieve the flag in this fresh session
+                inner_flag = await inner_staleness_repo.get_by_id(str(flag.id))
+                if inner_flag is None:
+                    skipped += 1
+                    continue
+                await _regenerate_function_core(fn, inner_flag, fn_db, user_id=str(current_user.id))
+                regenerated += 1
+                details.append({"function_id": fn_id_str, "name": fn_name, "status": "SUCCESS"})
         except Exception as exc:
             failed += 1
-            details.append({"function_id": str(fn.id), "name": fn.name, "status": "FAILED", "error": str(exc)})
+            details.append({"function_id": fn_id_str, "name": fn_name, "status": "FAILED", "error": str(exc)[:200]})
 
     return StalenessBulkRegenerateResponse(
         repository_id=repo.id,

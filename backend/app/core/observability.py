@@ -49,6 +49,11 @@ class MetricsTracker:
         self.llm_call_count: int = 0
         self.failed_llm_calls: int = 0
 
+        # Background jobs & doc generation metrics
+        self.total_doc_generations: int = 0
+        self.failed_doc_generations: int = 0
+        self.job_statuses: Dict[str, int] = defaultdict(int)
+
     def record_request(self, method: str, path: str, status_code: int, latency_seconds: float) -> None:
         """Records an HTTP API request."""
         with self._lock:
@@ -118,6 +123,18 @@ class MetricsTracker:
                 self.rag_retrieval_durations.pop(0)
             self.rag_retrieval_durations.append(duration_seconds)
 
+    def record_doc_generation(self, success: bool, function_id: Optional[str] = None, error: Optional[str] = None) -> None:
+        """Records documentation generation success or failure."""
+        with self._lock:
+            self.total_doc_generations += 1
+            if not success:
+                self.failed_doc_generations += 1
+
+    def record_job_status(self, job_id: str, status: str) -> None:
+        """Records background job status updates."""
+        with self._lock:
+            self.job_statuses[status] += 1
+
     @staticmethod
     def _percentile(values: List[float], pct: float) -> float:
         """Calculates percentile for a list of floats."""
@@ -179,6 +196,12 @@ class MetricsTracker:
                         "avg_ms": round((sum(self.rag_retrieval_durations) / len(self.rag_retrieval_durations) * 1000), 2) if self.rag_retrieval_durations else 0.0,
                         "p95_ms": round(self._percentile(self.rag_retrieval_durations, 95) * 1000, 2),
                     },
+                    "doc_generation": {
+                        "total_generated": self.total_doc_generations,
+                        "failed_generations": self.failed_doc_generations,
+                        "failure_rate_pct": round((self.failed_doc_generations / max(1, self.total_doc_generations)) * 100, 2),
+                    },
+                    "background_jobs": dict(self.job_statuses),
                 },
             }
 
@@ -199,6 +222,9 @@ class MetricsTracker:
             self.total_llm_cost_usd = 0.0
             self.llm_call_count = 0
             self.failed_llm_calls = 0
+            self.total_doc_generations = 0
+            self.failed_doc_generations = 0
+            self.job_statuses.clear()
 
 
 # Global singleton metrics tracker

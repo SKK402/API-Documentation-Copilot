@@ -22,7 +22,12 @@ from app.models.orm.function import Function, FunctionStatus
 from app.models.orm.generated_doc import DocStatus, GeneratedDoc
 from app.services.ast_parser import FunctionFact
 from app.services.llm_client import LLMClient, LLMError, LLMResponse
-from app.services.prompt_builder import PromptBuilder, _normalize_fact
+from app.services.prompt_builder import (
+    PromptBuilder,
+    _normalize_fact,
+    build_signature_string,
+    estimate_complexity,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +56,8 @@ class ParameterDoc(BaseModel):
     type: str = "Unknown"
     default: Optional[str] = None
     description: str = ""
+    required: Optional[bool] = None
+    constraints: Optional[str] = None
 
 
 class ExceptionDoc(BaseModel):
@@ -63,12 +70,19 @@ class GeneratedDocSchema(BaseModel):
     """Structured JSON schema for validated model documentation output."""
     function_name: str
     description: str
+    overview: Optional[str] = None
+    signature: Optional[str] = None
     parameters: List[ParameterDoc] = Field(default_factory=list)
     return_type: str = "Unknown"
     return_description: Optional[str] = None
-    exceptions: List[ExceptionDoc] = Field(default_factory=list)
+    internal_logic: Optional[List[str]] = Field(default_factory=list)
     usage_example: Optional[str] = None
+    edge_cases: Optional[List[str]] = Field(default_factory=list)
+    exceptions: List[ExceptionDoc] = Field(default_factory=list)
+    dependencies: Optional[List[str]] = Field(default_factory=list)
+    side_effects: Optional[List[str]] = Field(default_factory=list)
     unknown_fields: List[str] = Field(default_factory=list)
+    complexity_level: Optional[str] = "medium"
 
 
 # ---------------------------------------------------------------------------
@@ -222,6 +236,70 @@ def validate_grounding(
 
 
 # ---------------------------------------------------------------------------
+# Documentation Quality & Completeness Validator
+# ---------------------------------------------------------------------------
+
+def validate_documentation_quality(
+    doc: GeneratedDocSchema,
+    fact_dict: Dict[str, Any],
+    min_quality_score: float = 0.5,
+) -> float:
+    """
+    Validates documentation completeness and quality adaptively without forcing arbitrary word counts.
+    Returns calculated quality score between 0.0 and 1.0.
+    Raises DocValidationError if quality falls below minimum threshold.
+    """
+    score = 0.0
+    total_weights = 0.0
+
+    # 1. Overview / Description completeness (weight 2.0)
+    total_weights += 2.0
+    desc = (doc.overview or doc.description or "").strip()
+    if len(desc) >= 15:
+        score += 2.0
+    elif len(desc) > 0:
+        score += 1.0
+
+    # 2. Parameters quality (weight 2.0)
+    total_weights += 2.0
+    raw_params = fact_dict.get("parameters", [])
+    if not raw_params:
+        score += 2.0
+    else:
+        desc_count = sum(1 for p in doc.parameters if p.description and len(p.description.strip()) > 3)
+        score += 2.0 * (desc_count / len(raw_params))
+
+    # 3. Returns quality (weight 1.5)
+    total_weights += 1.5
+    if doc.return_type != "Unknown" or (doc.return_description and len(doc.return_description.strip()) > 3):
+        score += 1.5
+    else:
+        score += 1.0
+
+    # 4. Usage example quality (weight 1.5)
+    total_weights += 1.5
+    if doc.usage_example and len(doc.usage_example.strip()) > 5:
+        score += 1.5
+    elif estimate_complexity(fact_dict) == "simple":
+        score += 1.5
+
+    # 5. Logic & Error Handling (weight 1.0)
+    total_weights += 1.0
+    if doc.internal_logic or doc.exceptions or doc.edge_cases:
+        score += 1.0
+    elif estimate_complexity(fact_dict) == "simple":
+        score += 1.0
+
+    calculated_score = score / total_weights if total_weights > 0 else 1.0
+    if calculated_score < min_quality_score:
+        raise DocValidationError(
+            f"Documentation failed quality/completeness validation (score {calculated_score:.2f} < {min_quality_score:.2f}). "
+            f"Description or section explanations are insufficiently complete."
+        )
+    return calculated_score
+
+
+# ---------------------------------------------------------------------------
 # Markdown Renderer
 # ---------------------------------------------------------------------------
 
@@ -230,15 +308,17 @@ def render_documentation_markdown(
 ) -> str:
     """
     Renders structured, validated documentation into clean, GitHub-flavored Markdown
-    containing all 8 required sections:
-    1. Function description.
-    2. Parameter table.
-    3. Parameter types.
-    4. Default values.
-    5. Return type.
-    6. Return description when supported.
-    7. Exceptions when supported by evidence.
-    8. Usage examples when supported by evidence.
+    containing all 10 required technical sections:
+    1. Function Overview
+    2. Function Signature
+    3. Parameters Table (name, type, default, required, description)
+    4. Return Value (type, description, conditions)
+    5. Internal Logic / Implementation
+    6. Usage Examples (with async syntax if applicable)
+    7. Edge Cases
+    8. Exceptions and Error Handling
+    9. Dependencies and Related Functions
+    10. Side Effects and Limitations
     """
     fn_name = doc.function_name
     class_name = fact_dict.get("class_name")
@@ -246,6 +326,11 @@ def render_documentation_markdown(
     file_path = fact_dict.get("file_path", "")
     line_start = fact_dict.get("line_start", "")
     line_end = fact_dict.get("line_end", "")
+    is_async = fact_dict.get("is_async", False)
+
+    # Signature
+    signature = doc.signature or build_signature_string(fact_dict)
+    overview_text = (doc.overview or doc.description).strip()
 
     lines: List[str] = [
         f"# `{full_name}`",
@@ -253,8 +338,18 @@ def render_documentation_markdown(
         f"**File:** `{file_path}` (Lines {line_start}–{line_end})  ",
         f"**Verified AST Signature:** `{fact_dict.get('signature_hash', '')[:12]}`",
         "",
+        "## Function Overview",
+        overview_text,
+        "",
         "## Description",
         doc.description.strip(),
+        "",
+        "## Function Signature",
+        "```python",
+        signature,
+        "```",
+        f"- **Execution Mode:** {'Asynchronous (`async def`)' if is_async else 'Synchronous'}",
+        f"- **Return Annotation:** `{doc.return_type}`",
         "",
         "## Parameters",
     ]
@@ -269,7 +364,16 @@ def render_documentation_markdown(
             p_name = f"`{p.name}`"
             p_type = f"`{p.type}`" if p.type else "`Unknown`"
             p_default = f"`{p.default}`" if p.default is not None and str(p.default).strip() not in ("", "None") else "*None*"
-            p_desc = p.description.strip() if p.description else "*No description provided.*"
+            desc_parts = []
+            if p.required is True:
+                desc_parts.append("**Required.**")
+            elif p.required is False:
+                desc_parts.append("*Optional.*")
+            if p.constraints:
+                desc_parts.append(f"Constraints: {p.constraints.strip()}")
+            if p.description:
+                desc_parts.append(p.description.strip())
+            p_desc = " ".join(desc_parts) if desc_parts else "*No description provided.*"
             lines.append(f"| {p_name} | {p_type} | {p_default} | {p_desc} |")
         lines.append("")
     else:
@@ -290,18 +394,18 @@ def render_documentation_markdown(
         lines.append("- **Description:** *No return description supported by evidence.*")
     lines.append("")
 
-    # Exceptions
+    # Internal Logic / Implementation
     lines.extend([
-        "## Exceptions",
+        "## Internal Logic",
         "",
     ])
-    if doc.exceptions:
-        for exc in doc.exceptions:
-            lines.append(f"- **`{exc.exception_type}`**: {exc.condition.strip()}")
+    if doc.internal_logic:
+        for idx, step in enumerate(doc.internal_logic, 1):
+            lines.append(f"{idx}. {step.strip()}")
         lines.append("")
     else:
         lines.extend([
-            "*No exceptions explicitly raised or documented with supporting evidence.*",
+            "*Straightforward execution flow with no complex branching documented.*",
             "",
         ])
 
@@ -319,6 +423,70 @@ def render_documentation_markdown(
     else:
         lines.extend([
             "*No usage example supported by code evidence.*",
+            "",
+        ])
+
+    # Edge Cases
+    lines.extend([
+        "## Edge Cases",
+        "",
+    ])
+    if doc.edge_cases:
+        for ec in doc.edge_cases:
+            lines.append(f"- {ec.strip()}")
+        lines.append("")
+    else:
+        lines.extend([
+            "*No specific edge cases established by source code.*",
+            "",
+        ])
+
+    # Exceptions
+    lines.extend([
+        "## Exceptions",
+        "",
+    ])
+    if doc.exceptions:
+        for exc in doc.exceptions:
+            lines.append(f"- **`{exc.exception_type}`**: {exc.condition.strip()}")
+        lines.append("")
+    else:
+        lines.extend([
+            "*No exceptions explicitly raised or documented with supporting evidence.*",
+            "",
+        ])
+
+    # Dependencies and Related Functions
+    lines.extend([
+        "## Dependencies and Related Functions",
+        "",
+    ])
+    if doc.dependencies:
+        for dep in doc.dependencies:
+            lines.append(f"- `{dep.strip()}`" if not dep.startswith("`") else f"- {dep.strip()}")
+        lines.append("")
+    elif fact_dict.get("calls"):
+        for call_fn in fact_dict.get("calls", []):
+            lines.append(f"- Calls `{call_fn}`")
+        lines.append("")
+    else:
+        lines.extend([
+            "*No external calls or module dependencies detected in implementation.*",
+            "",
+        ])
+
+    # Side Effects and Limitations
+    lines.extend([
+        "## Side Effects and Limitations",
+        "",
+    ])
+    if doc.side_effects:
+        for se in doc.side_effects:
+            lines.append(f"- {se.strip()}")
+        lines.append("")
+    else:
+        lines.extend([
+            "*Pure function without external side effects (no database writes, disk I/O, or network requests).*",
             "",
         ])
 
@@ -398,6 +566,9 @@ class DocGenerator:
 
         # 5. Deterministic Grounding Verification against AST source of truth
         validate_grounding(fact_dict, doc_schema)
+
+        # 5b. Quality and Completeness Validation
+        validate_documentation_quality(doc_schema, fact_dict)
 
         # 6. Render Markdown documentation
         markdown_content = render_documentation_markdown(doc_schema, fact_dict)

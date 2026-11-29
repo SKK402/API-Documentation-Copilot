@@ -4,11 +4,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
 from app.db.repositories.user_repo import UserRepository
-from app.core.security import require_role
+from app.core.security import require_role, get_current_active_user
 from app.models.orm.user import User, UserRole
 from app.schemas.auth import UserOut, UserRoleUpdate
 
 router = APIRouter()
+
+
+@router.get("/me", response_model=UserOut, summary="Get current logged in user")
+async def get_me(current_user: User = Depends(get_current_active_user)):
+    """Returns the current authenticated user profile."""
+    return current_user
 
 
 @router.get("", response_model=List[UserOut], summary="List all users (Admin only)")

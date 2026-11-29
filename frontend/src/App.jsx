@@ -8,6 +8,9 @@ import Repositories from './pages/Repositories'
 import FunctionList from './pages/FunctionList'
 import FunctionDetail from './pages/FunctionDetail'
 import QAWorkspace from './pages/QAWorkspace'
+import TeamActivity from './pages/TeamActivity'
+import ChangeDetail from './pages/ChangeDetail'
+import GlobalSearch from './pages/GlobalSearch'
 
 function ProtectedRoute({ children }) {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
@@ -42,9 +45,13 @@ export default function App() {
           }
         >
           <Route path="dashboard" element={<Dashboard />} />
+          <Route path="search" element={<GlobalSearch />} />
           <Route path="repositories" element={<Repositories />} />
           <Route path="repositories/:repoId/functions" element={<FunctionList />} />
           <Route path="repositories/:repoId/functions/:functionId" element={<FunctionDetail />} />
+          <Route path="team-activity" element={<TeamActivity />} />
+          <Route path="team-activity/:changeId" element={<ChangeDetail />} />
+          <Route path="changes/:changeId" element={<ChangeDetail />} />
           <Route path="qa" element={<QAWorkspace />} />
         </Route>
       </Routes>

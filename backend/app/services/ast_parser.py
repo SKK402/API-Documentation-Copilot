@@ -616,14 +616,30 @@ def _normalize_val_str(val_str: Optional[str]) -> Optional[str]:
 
 
 def format_canonical_signature(
-    name: str,
-    parameters: List[Any],
+    name: Union[str, FunctionFact, Dict[str, Any], Any],
+    parameters: Optional[List[Any]] = None,
     return_type: Optional[str] = None,
 ) -> str:
     """
     Renders human-readable canonical signature preserving parameter order,
     names, types, defaults, and return annotations.
+    Accepts (name, parameters, return_type) or directly a FunctionFact / dict.
     """
+    if isinstance(name, (FunctionFact, dict)) or (parameters is None and hasattr(name, "parameters")):
+        fact = name
+        if isinstance(fact, dict):
+            fn_name = fact.get("name", "")
+            parameters = fact.get("parameters", [])
+            return_type = fact.get("return_type") or fact.get("return_annotation")
+        else:
+            fn_name = getattr(fact, "name", "")
+            parameters = getattr(fact, "parameters", [])
+            return_type = getattr(fact, "return_type", None) or getattr(fact, "return_annotation", None)
+    else:
+        fn_name = str(name)
+        if parameters is None:
+            parameters = []
+
     param_strs = []
     for p in parameters:
         p_name = getattr(p, "name", None) or (p.get("name") if isinstance(p, dict) else str(p))
@@ -644,7 +660,7 @@ def format_canonical_signature(
         param_strs.append(part)
 
     ret_str = f" -> {_normalize_type_str(return_type)}" if return_type else ""
-    return f"{name}({', '.join(param_strs)}){ret_str}"
+    return f"{fn_name}({', '.join(param_strs)}){ret_str}"
 
 
 def compute_signature_hash(fact: Union[FunctionFact, Dict[str, Any], Any]) -> str:
@@ -699,17 +715,46 @@ def compute_signature_hash(fact: Union[FunctionFact, Dict[str, Any], Any]) -> st
 
 
 def describe_signature_diff(
-    old_name: str,
-    old_parameters: List[Any],
-    old_return: Optional[str],
-    new_name: str,
-    new_parameters: List[Any],
-    new_return: Optional[str],
+    old_name: Any,
+    old_parameters: Any = None,
+    old_return: Optional[str] = None,
+    new_name: Optional[str] = None,
+    new_parameters: Optional[List[Any]] = None,
+    new_return: Optional[str] = None,
 ) -> str:
     """
     Produces a detailed, human-readable description of differences between
     old and new function signatures.
+    Supports either:
+      1. describe_signature_diff(old_name, old_params, old_ret, new_name, new_params, new_ret)
+      2. describe_signature_diff(old_sig_or_fact, new_sig_or_fact)
     """
+    if new_parameters is None and new_name is None:
+        # Two-argument form: describe_signature_diff(old_obj, new_obj)
+        old_obj = old_name
+        new_obj = old_parameters
+
+        # Check if both are FunctionFact / dict objects
+        def _unpack(obj: Any):
+            if isinstance(obj, dict):
+                return obj.get("name", ""), obj.get("parameters", []), obj.get("return_type")
+            elif hasattr(obj, "name") and hasattr(obj, "parameters"):
+                return getattr(obj, "name", ""), getattr(obj, "parameters", []), getattr(obj, "return_type", None)
+            return None
+
+        old_unpacked = _unpack(old_obj)
+        new_unpacked = _unpack(new_obj)
+        if old_unpacked and new_unpacked:
+            old_name, old_parameters, old_return = old_unpacked
+            new_name, new_parameters, new_return = new_unpacked
+        else:
+            # They are formatted signature strings
+            old_str = str(old_obj).strip()
+            new_str = str(new_obj).strip()
+            if old_str == new_str:
+                return "No changes detected."
+            return f"Signature changed from `{old_str}` to `{new_str}`."
+
     changes: List[str] = []
 
     if old_name != new_name:
@@ -814,6 +859,11 @@ def parse_file(file_path: str, source_code: str) -> List[FunctionFact]:
         pass
 
     return results
+
+
+def parse_source(source_code: str, file_path: str = "<unknown>") -> List[FunctionFact]:
+    """Parses a Python source string directly and returns extracted FunctionFacts."""
+    return parse_file(file_path, source_code)
 
 
 def parse_python_repository(repo_dir: str) -> List[FunctionFact]:
