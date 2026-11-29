@@ -119,14 +119,21 @@ export default function GlobalSearch() {
       setTotalPages(data.total_pages || 0)
       setHasNext(data.has_next || false)
       setHasPrevious(data.has_previous || false)
+      setLoading(false)
     } catch (err) {
-      if (err.name === 'CanceledError' || err.name === 'AbortError') {
-        // Request intentionally aborted by newer search, ignore
-        return
+      // If this controller was already replaced by a newer query, ignore silently
+      if (controller.signal.aborted) return
+      // Axios cancel / browser abort errors — also ignore silently
+      if (
+        err.name === 'CanceledError' ||
+        err.name === 'AbortError' ||
+        err.code === 'ERR_CANCELED' ||
+        err.message === 'canceled'
+      ) {
+        return   // leave loading=true; the next search request will clear it
       }
       setError(err.response?.data?.detail || err.message || 'Search failed')
       toast.error('Search request failed')
-    } finally {
       setLoading(false)
     }
   }, [debouncedQuery, selectedRepo, statusFilter, confidenceFilter, functionTypeFilter, sortBy, sortOrder, page, pageSize, setSearchParams])

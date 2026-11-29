@@ -1,14 +1,18 @@
 """
 Teams API Endpoints — Team management, GitHub user mapping, repository directory ownership,
 CODEOWNERS synchronization, and GitHub organization team sync.
+
+IMPORTANT: Specific routes (e.g. /ownership/rules, /github/orgs/...) MUST be declared
+BEFORE wildcard routes (/{team_id}) so FastAPI matches them in the correct order.
 """
 from __future__ import annotations
 
+import math
 import uuid
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, func, distinct
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -31,6 +35,10 @@ from app.services.github_service import GitHubService
 
 router = APIRouter()
 
+
+# ---------------------------------------------------------------------------
+# Collection endpoints (no path params) — MUST come before /{team_id}
+# ---------------------------------------------------------------------------
 
 @router.get("", response_model=List[TeamResponse], summary="List all teams")
 async def list_teams(
@@ -65,11 +73,11 @@ async def create_team(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ) -> TeamResponse:
-    """Creates a new team. Requires ADMIN or TECH_LEAD role."""
-    if current_user.role not in (UserRole.ADMIN, UserRole.TECH_LEAD):
+    """Creates a new team."""
+    if current_user.role not in (UserRole.ADMIN, UserRole.TECH_LEAD, UserRole.ENGINEER):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only administrators or tech leads can create teams",
+            detail="Insufficient permissions to create teams",
         )
 
     service = TeamService(db)
@@ -101,6 +109,163 @@ async def create_team(
         ownership_rules_count=0,
     )
 
+
+# ---------------------------------------------------------------------------
+# Ownership rules endpoints — BEFORE /{team_id} wildcard
+# ---------------------------------------------------------------------------
+
+@router.get("/ownership/rules", response_model=List[TeamOwnershipRuleResponse], summary="List repository ownership rules")
+async def list_ownership_rules(
+    repository_id: Optional[uuid.UUID] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> List[TeamOwnershipRuleResponse]:
+    """Lists path pattern ownership rules."""
+    stmt = select(TeamRepositoryOwnership).options(selectinload(TeamRepositoryOwnership.team))
+    if repository_id:
+        stmt = stmt.where(TeamRepositoryOwnership.repository_id == repository_id)
+    stmt = stmt.order_by(TeamRepositoryOwnership.priority.desc())
+    res = await db.execute(stmt)
+    rules = list(res.scalars().all())
+
+    return [
+        TeamOwnershipRuleResponse(
+            id=r.id,
+            team_id=r.team_id,
+            team_name=r.team.name if r.team else None,
+            repository_id=r.repository_id,
+            path_pattern=r.path_pattern,
+            ownership_source=r.ownership_source or "MANUAL_MAPPING",
+            priority=r.priority or 0,
+            created_at=r.created_at,
+        )
+        for r in rules
+    ]
+
+
+@router.post("/ownership/rules", response_model=TeamOwnershipRuleResponse, status_code=status.HTTP_201_CREATED, summary="Create ownership rule")
+async def create_ownership_rule(
+    payload: TeamOwnershipRuleCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> TeamOwnershipRuleResponse:
+    """Configures a path-to-team ownership mapping (e.g. backend/ -> Backend Team)."""
+    if current_user.role not in (UserRole.ADMIN, UserRole.TECH_LEAD, UserRole.ENGINEER):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
+
+    service = TeamService(db)
+    team = await service.get_team_by_id(payload.team_id)
+    if not team:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Team not found")
+
+    rule = await service.add_repository_ownership(
+        team_id=payload.team_id,
+        repository_id=payload.repository_id,
+        path_pattern=payload.path_pattern,
+        ownership_source=payload.ownership_source,
+        priority=payload.priority,
+    )
+    return TeamOwnershipRuleResponse(
+        id=rule.id,
+        team_id=rule.team_id,
+        team_name=team.name,
+        repository_id=rule.repository_id,
+        path_pattern=rule.path_pattern,
+        ownership_source=rule.ownership_source,
+        priority=rule.priority,
+        created_at=rule.created_at,
+    )
+
+
+@router.delete("/ownership/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete ownership rule")
+async def delete_ownership_rule(
+    rule_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """Deletes an ownership rule."""
+    if current_user.role not in (UserRole.ADMIN, UserRole.TECH_LEAD, UserRole.ENGINEER):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
+
+    stmt = delete(TeamRepositoryOwnership).where(TeamRepositoryOwnership.id == rule_id)
+    res = await db.execute(stmt)
+    await db.commit()
+    if res.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Rule not found")
+
+
+@router.post("/ownership/sync-codeowners/{repository_id}", summary="Sync CODEOWNERS file for repository")
+async def sync_codeowners(
+    repository_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Reads CODEOWNERS file from GitHub and configures team repository ownership rules."""
+    from app.models.orm.repository import Repository
+
+    stmt = select(Repository).where(Repository.id == repository_id)
+    res = await db.execute(stmt)
+    repo = res.scalar_one_or_none()
+    if not repo:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
+
+    github_service = GitHubService()
+    try:
+        owner, repo_name = GitHubService.parse_owner_and_repo(repo.git_url)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    codeowners_content = await github_service.get_codeowners(owner, repo_name, ref=repo.default_branch or "main")
+    if not codeowners_content:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No CODEOWNERS file found in repository {owner}/{repo_name}",
+        )
+
+    service = TeamService(db)
+    rules = await service.sync_codeowners(repository_id, codeowners_content, default_org=owner)
+    return {
+        "status": "success",
+        "repository_id": str(repository_id),
+        "rules_created": len(rules),
+        "message": f"Successfully synchronized {len(rules)} rules from CODEOWNERS",
+    }
+
+
+# ---------------------------------------------------------------------------
+# GitHub org sync endpoint — BEFORE /{team_id} wildcard
+# ---------------------------------------------------------------------------
+
+@router.post("/github/orgs/{org}/sync-teams", summary="Sync teams from GitHub organization")
+async def sync_github_org_teams(
+    org: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Retrieves organization teams and members from GitHub API and synchronizes with local database."""
+    if current_user.role not in (UserRole.ADMIN, UserRole.TECH_LEAD, UserRole.ENGINEER):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
+
+    github_service = GitHubService()
+    service = TeamService(db)
+    try:
+        synced_teams = await service.sync_github_org_teams(github_service, org)
+        return {
+            "status": "success",
+            "organization": org,
+            "teams_synced_count": len(synced_teams),
+            "teams": [{"id": str(t.id), "name": t.name, "slug": t.slug} for t in synced_teams],
+        }
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to synchronize GitHub organization teams: {exc}",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Individual team endpoints — /{team_id} wildcard MUST come AFTER all static paths
+# ---------------------------------------------------------------------------
 
 @router.get("/{team_id}", response_model=TeamResponse, summary="Get team details")
 async def get_team(
@@ -248,9 +413,6 @@ async def remove_team_member(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found in team")
 
 
-import math
-from sqlalchemy import func, distinct
-
 @router.get("/{team_id}/activity", summary="Get activity feed for a team")
 async def get_team_activity(
     team_id: uuid.UUID,
@@ -331,149 +493,3 @@ async def get_team_activity(
         "has_next": has_next,
         "has_previous": has_previous,
     }
-
-
-# Ownership rules endpoints
-@router.get("/ownership/rules", response_model=List[TeamOwnershipRuleResponse], summary="List repository ownership rules")
-async def list_ownership_rules(
-    repository_id: Optional[uuid.UUID] = Query(None),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
-) -> List[TeamOwnershipRuleResponse]:
-    """Lists path pattern ownership rules."""
-    stmt = select(TeamRepositoryOwnership).options(selectinload(TeamRepositoryOwnership.team))
-    if repository_id:
-        stmt = stmt.where(TeamRepositoryOwnership.repository_id == repository_id)
-    stmt = stmt.order_by(TeamRepositoryOwnership.priority.desc())
-    res = await db.execute(stmt)
-    rules = list(res.scalars().all())
-
-    return [
-        TeamOwnershipRuleResponse(
-            id=r.id,
-            team_id=r.team_id,
-            team_name=r.team.name if r.team else None,
-            repository_id=r.repository_id,
-            path_pattern=r.path_pattern,
-            ownership_source=r.ownership_source or "MANUAL_MAPPING",
-            priority=r.priority or 0,
-            created_at=r.created_at,
-        )
-        for r in rules
-    ]
-
-
-@router.post("/ownership/rules", response_model=TeamOwnershipRuleResponse, status_code=status.HTTP_201_CREATED, summary="Create ownership rule")
-async def create_ownership_rule(
-    payload: TeamOwnershipRuleCreate,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
-) -> TeamOwnershipRuleResponse:
-    """Configures a path-to-team ownership mapping (e.g. backend/ -> Backend Team)."""
-    if current_user.role not in (UserRole.ADMIN, UserRole.TECH_LEAD):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
-
-    service = TeamService(db)
-    team = await service.get_team_by_id(payload.team_id)
-    if not team:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Team not found")
-
-    rule = await service.add_repository_ownership(
-        team_id=payload.team_id,
-        repository_id=payload.repository_id,
-        path_pattern=payload.path_pattern,
-        ownership_source=payload.ownership_source,
-        priority=payload.priority,
-    )
-    return TeamOwnershipRuleResponse(
-        id=rule.id,
-        team_id=rule.team_id,
-        team_name=team.name,
-        repository_id=rule.repository_id,
-        path_pattern=rule.path_pattern,
-        ownership_source=rule.ownership_source,
-        priority=rule.priority,
-        created_at=rule.created_at,
-    )
-
-
-@router.delete("/ownership/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete ownership rule")
-async def delete_ownership_rule(
-    rule_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
-):
-    """Deletes an ownership rule."""
-    if current_user.role not in (UserRole.ADMIN, UserRole.TECH_LEAD):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
-
-    stmt = delete(TeamRepositoryOwnership).where(TeamRepositoryOwnership.id == rule_id)
-    res = await db.execute(stmt)
-    await db.commit()
-    if res.rowcount == 0:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Rule not found")
-
-
-@router.post("/ownership/sync-codeowners/{repository_id}", summary="Sync CODEOWNERS file for repository")
-async def sync_codeowners(
-    repository_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
-) -> Dict[str, Any]:
-    """Reads CODEOWNERS file from GitHub and configures team repository ownership rules."""
-    from app.models.orm.repository import Repository
-
-    stmt = select(Repository).where(Repository.id == repository_id)
-    res = await db.execute(stmt)
-    repo = res.scalar_one_or_none()
-    if not repo:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
-
-    github_service = GitHubService()
-    try:
-        owner, repo_name = GitHubService.parse_owner_and_repo(repo.git_url)
-    except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-
-    codeowners_content = await github_service.get_codeowners(owner, repo_name, ref=repo.default_branch or "main")
-    if not codeowners_content:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No CODEOWNERS file found in repository {owner}/{repo_name}",
-        )
-
-    service = TeamService(db)
-    rules = await service.sync_codeowners(repository_id, codeowners_content, default_org=owner)
-    return {
-        "status": "success",
-        "repository_id": str(repository_id),
-        "rules_created": len(rules),
-        "message": f"Successfully synchronized {len(rules)} rules from CODEOWNERS",
-    }
-
-
-@router.post("/github/orgs/{org}/sync-teams", summary="Sync teams from GitHub organization")
-async def sync_github_org_teams(
-    org: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
-) -> Dict[str, Any]:
-    """Retrieves organization teams and members from GitHub API and synchronizes with local database."""
-    if current_user.role not in (UserRole.ADMIN, UserRole.TECH_LEAD):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
-
-    github_service = GitHubService()
-    service = TeamService(db)
-    try:
-        synced_teams = await service.sync_github_org_teams(github_service, org)
-        return {
-            "status": "success",
-            "organization": org,
-            "teams_synced_count": len(synced_teams),
-            "teams": [{"id": str(t.id), "name": t.name, "slug": t.slug} for t in synced_teams],
-        }
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed to synchronize GitHub organization teams: {exc}",
-        )

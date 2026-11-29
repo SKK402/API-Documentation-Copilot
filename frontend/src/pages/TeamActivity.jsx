@@ -21,7 +21,8 @@ import { AnalyticsService, TeamService, ChangeService, RepositoryService } from 
 export default function TeamActivity() {
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
-  const [activeTab, setActiveTab] = useState('overview') // 'overview' | 'changes' | 'ownership'
+  // Default to 'ownership' tab so team management tools are immediately visible
+  const [activeTab, setActiveTab] = useState('ownership') // 'overview' | 'changes' | 'ownership'
   
   // Analytics State
   const [analytics, setAnalytics] = useState(null)
@@ -94,9 +95,8 @@ export default function TeamActivity() {
       setRepositories(reposData || [])
 
       await fetchChanges()
-      if (activeTab === 'ownership') {
-        await fetchOwnershipRules()
-      }
+      // Always load ownership rules so the tab badge count is accurate
+      await fetchOwnershipRules()
     } catch (err) {
       console.error('Failed to load team activity data', err)
       toast.error('Could not load team analytics')
@@ -104,7 +104,7 @@ export default function TeamActivity() {
       setLoading(false)
       setRefreshing(false)
     }
-  }, [activeTab, fetchChanges, fetchOwnershipRules])
+  }, [fetchChanges, fetchOwnershipRules])
 
   useEffect(() => {
     loadData()
@@ -175,10 +175,19 @@ export default function TeamActivity() {
     }
     try {
       const res = await TeamService.syncCodeowners(syncingCodeownersRepoId)
-      toast.success(res.message || 'CODEOWNERS synchronized successfully')
+      if (res.rules_created === 0) {
+        toast('No matching teams found in CODEOWNERS — make sure your team slugs/names match what is in the CODEOWNERS file, or add teams manually below.', { icon: 'ℹ️' })
+      } else {
+        toast.success(res.message || `Synced ${res.rules_created} rules from CODEOWNERS`)
+      }
       fetchOwnershipRules()
     } catch (err) {
-      toast.error(err?.response?.data?.detail || 'Failed to sync CODEOWNERS')
+      const detail = err?.response?.data?.detail || ''
+      if (detail.includes('No CODEOWNERS')) {
+        toast.error('No CODEOWNERS file found in this repository. Add one at .github/CODEOWNERS, CODEOWNERS, or docs/CODEOWNERS.')
+      } else {
+        toast.error(detail || 'Failed to sync CODEOWNERS')
+      }
     }
   }
 
@@ -190,12 +199,19 @@ export default function TeamActivity() {
     setSyncingOrg(true)
     try {
       const res = await TeamService.syncOrgTeams(orgSyncName.trim())
-      toast.success(`Synced ${res.teams_synced_count} teams from GitHub!`)
+      toast.success(`Synced ${res.teams_synced_count} teams from GitHub org "${orgSyncName}"!`)
       setOrgSyncName('')
       const updated = await TeamService.list()
       setTeams(updated)
     } catch (err) {
-      toast.error(err?.response?.data?.detail || 'Failed to sync GitHub organization teams')
+      const detail = err?.response?.data?.detail || ''
+      if (detail.includes('404') || detail.includes('Not Found')) {
+        toast.error(`GitHub org "${orgSyncName}" not found — check the org name and ensure the GitHub token has org:read access.`)
+      } else if (detail.includes('401') || detail.includes('403')) {
+        toast.error('GitHub token does not have permission to read this organization.')
+      } else {
+        toast.error(detail || 'Failed to sync GitHub organization teams')
+      }
     } finally {
       setSyncingOrg(false)
     }
@@ -727,6 +743,7 @@ export default function TeamActivity() {
               </h3>
               <p className="text-xs text-gray-400 mb-2">
                 Automatically imports authorized organization teams and member rosters.
+                <span className="block text-amber-400/70 mt-1">⚠ Requires a GitHub token with <code>org:read</code> scope and your user must be a member of the org.</span>
               </p>
               <div className="flex gap-2">
                 <input

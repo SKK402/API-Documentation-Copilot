@@ -1,5 +1,5 @@
 """
-LLM Client Service — Configurable provider abstraction for Claude / GPT-4 class LLMs.
+LLM Client Service — Configurable provider abstraction for Claude / GPT-4 / Gemini class LLMs.
 Handles API timeouts, rate limits with exponential backoff, and token cost tracking.
 """
 from __future__ import annotations
@@ -92,6 +92,11 @@ PRICING_TABLE = {
     "gpt-4o-mini": (0.15, 0.60),
     "gpt-4-turbo": (10.00, 30.00),
     "gpt-4": (30.00, 60.00),
+    # Google Gemini models (USD per 1M tokens, approximate)
+    "gemini-1.5-flash": (0.075, 0.30),
+    "gemini-1.5-pro": (3.50, 10.50),
+    "gemini-2.0-flash": (0.075, 0.30),
+    "gemini-pro": (0.50, 1.50),
 }
 
 
@@ -309,6 +314,108 @@ class OpenAIProvider(BaseLLMProvider):
 
 
 # ---------------------------------------------------------------------------
+# Google Gemini Provider (gemini-1.5-flash / gemini-1.5-pro / gemini-2.0-flash)
+# ---------------------------------------------------------------------------
+
+class GeminiProvider(BaseLLMProvider):
+    """Google Gemini API provider via google-generativeai SDK."""
+
+    def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None):
+        self.api_key = api_key or settings.GEMINI_API_KEY
+        raw_model = model or settings.LLM_MODEL or "gemini-2.5-flash"
+        # Strip 'models/' prefix if present — SDK accepts bare name
+        self.model = raw_model.removeprefix("models/")
+        self._client: Optional[Any] = None
+
+    def _get_client(self):
+        if self._client is None:
+            if not self.api_key:
+                raise LLMAuthError("Gemini API key is not configured.")
+            import google.generativeai as genai
+            genai.configure(api_key=self.api_key)
+            self._client = genai.GenerativeModel(
+                model_name=self.model,
+                generation_config={
+                    "temperature": 0.0,
+                    "max_output_tokens": 2048,
+                    "response_mime_type": "application/json",
+                },
+            )
+        return self._client
+
+    async def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.0,
+        max_tokens: int = 2048,
+        timeout: Optional[float] = None,
+    ) -> LLMResponse:
+        import google.generativeai as genai
+        import google.api_core.exceptions as gexc
+
+        call_timeout = timeout or settings.LLM_TIMEOUT_SECONDS
+        # Rebuild client with the right temperature/max_tokens for this call
+        if not self.api_key:
+            raise LLMAuthError("Gemini API key is not configured.")
+        genai.configure(api_key=self.api_key)
+        client = genai.GenerativeModel(
+            model_name=self.model,
+            generation_config={
+                "temperature": temperature,
+                "max_output_tokens": max_tokens,
+                "response_mime_type": "application/json",
+            },
+            system_instruction=system_prompt,
+        )
+
+        start_time = time.perf_counter()
+        try:
+            # google-generativeai uses sync generate_content; run in executor to avoid blocking
+            loop = asyncio.get_event_loop()
+            response = await asyncio.wait_for(
+                loop.run_in_executor(None, lambda: client.generate_content(user_prompt)),
+                timeout=call_timeout,
+            )
+            latency = time.perf_counter() - start_time
+
+            content = response.text if hasattr(response, "text") else ""
+
+            # Token counts from usage_metadata
+            usage = getattr(response, "usage_metadata", None)
+            prompt_tokens = getattr(usage, "prompt_token_count", 0) or 0
+            completion_tokens = getattr(usage, "candidates_token_count", 0) or 0
+            total_tokens = prompt_tokens + completion_tokens
+            cost = calculate_cost(self.model, prompt_tokens, completion_tokens)
+
+            return LLMResponse(
+                content=content,
+                model=self.model,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                cost_usd=cost,
+                latency_seconds=latency,
+                raw_response=response,
+            )
+
+        except asyncio.TimeoutError as e:
+            raise LLMTimeoutError(f"Gemini API call timed out after {call_timeout}s") from e
+        except gexc.ResourceExhausted as e:
+            raise LLMRateLimitError(f"Gemini rate limit exceeded: {e}") from e
+        except gexc.Unauthenticated as e:
+            raise LLMAuthError(f"Gemini authentication failed: {e}") from e
+        except gexc.ServiceUnavailable as e:
+            raise LLMConnectionError(f"Gemini service unavailable: {e}") from e
+        except gexc.GoogleAPIError as e:
+            raise LLMError(f"Gemini API error: {e}") from e
+        except Exception as e:
+            if isinstance(e, LLMError):
+                raise
+            raise LLMError(f"Unexpected error calling Gemini API: {e}") from e
+
+
+# ---------------------------------------------------------------------------
 # Mock Provider (For Tests and Offline Operation)
 # ---------------------------------------------------------------------------
 
@@ -397,11 +504,13 @@ class LLMClient:
             return AnthropicProvider(model=model)
         elif name in ("openai", "gpt"):
             return OpenAIProvider(model=model)
+        elif name in ("gemini", "google", "google-gemini"):
+            return GeminiProvider(model=model)
         elif name in ("mock", "test"):
             return MockLLMProvider(model=model or "mock-model")
         else:
-            logger.warning(f"Unknown LLM provider '{name}'. Falling back to Anthropic.")
-            return AnthropicProvider(model=model)
+            logger.warning(f"Unknown LLM provider '{name}'. Falling back to Gemini.")
+            return GeminiProvider(model=model)
 
     async def generate(
         self,

@@ -109,7 +109,9 @@ async def search_functions(
         elif "function" in ft_clean:
             filters.append(and_(Function.is_method == False, Function.is_async == False))
 
-    # Search keyword query across name, class_name, file_path, repository name, parameters, snippet
+    # Search keyword query across name, class_name, file_path, repository name, parameters
+    # NOTE: source_snippet intentionally excluded — matching on function body causes false positives
+    # (e.g. searching "get_or_create_task" would return any function whose body calls that function)
     if q and q.strip():
         search_pattern = f"%{q.strip()}%"
         filters.append(
@@ -119,7 +121,6 @@ async def search_functions(
                 Function.file_path.ilike(search_pattern),
                 Repository.name.ilike(search_pattern),
                 cast(Function.parameters, Text).ilike(search_pattern),
-                Function.source_snippet.ilike(search_pattern),
             )
         )
 

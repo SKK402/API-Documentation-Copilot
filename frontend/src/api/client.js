@@ -24,6 +24,15 @@ apiClient.interceptors.request.use(
 apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
+    // ── Abort / Cancel errors: pass through untouched so callers can detect them ──
+    if (
+      error.name === 'CanceledError' ||
+      error.code === 'ERR_CANCELED' ||
+      error.message === 'canceled'
+    ) {
+      return Promise.reject(error)
+    }
+
     const originalRequest = error.config
     const isLoginEndpoint = originalRequest?.url?.includes('/auth/login')
     const isRefreshEndpoint = originalRequest?.url?.includes('/auth/refresh')

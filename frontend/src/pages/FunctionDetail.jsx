@@ -30,6 +30,7 @@ export default function FunctionDetail() {
   const { user } = useAuth()
   const [actionLoading, setActionLoading] = useState(false)
   const [history, setHistory] = useState([])
+  const [activeFlag, setActiveFlag] = useState(null)
   const [showOverrideModal, setShowOverrideModal] = useState(false)
   const [showResolveModal, setShowResolveModal] = useState(false)
   const [justification, setJustification] = useState('')
@@ -39,28 +40,40 @@ export default function FunctionDetail() {
   const [collapseFindings, setCollapseFindings] = useState(false)
   const [collapseHistory, setCollapseHistory] = useState(false)
 
+  // Independently fetch the active staleness flag + history whenever fn changes
   useEffect(() => {
-    async function fetchStalenessHistory() {
+    async function fetchStalenessData() {
       if (!functionId) return
       try {
         const hist = await StalenessService.getHistory(functionId)
         setHistory(hist)
+        // Find the most recent unresolved flag from history
+        const unresolved = hist.find((h) => !h.is_resolved)
+        if (unresolved) {
+          setActiveFlag(unresolved)
+        } else if (fn?.active_flag) {
+          setActiveFlag(fn.active_flag)
+        } else {
+          setActiveFlag(null)
+        }
       } catch (e) {
-        console.error('Could not fetch staleness history', e)
+        console.error('Could not fetch staleness data', e)
+        // Fallback to what the function response already gave us
+        if (fn?.active_flag) setActiveFlag(fn.active_flag)
       }
     }
-    fetchStalenessHistory()
+    fetchStalenessData()
   }, [functionId, fn])
 
   const handleApprove = async () => {
     if (fn.status === 'STALE' || fn.is_stale) {
-      toast.error('Cannot approve stale documentation. Regenerate doc or resolve staleness first.')
+      toast.error('Documentation is stale. Click "Resolve Flag" to mark it resolved, then approve.')
       return
     }
     setActionLoading(true)
     try {
       await approveDoc()
-      toast.success('Documentation approved')
+      toast.success('Documentation approved ✅')
     } catch (err) {
       toast.error(err.response?.data?.detail || err.message || 'Failed to approve')
     } finally {
@@ -72,12 +85,28 @@ export default function FunctionDetail() {
     setActionLoading(true)
     try {
       await StalenessService.regenerateFunction(functionId)
-      toast.success('Documentation successfully regenerated')
+      toast.success('Regeneration triggered — refreshing status...')
       await refetch()
       const hist = await StalenessService.getHistory(functionId)
       setHistory(hist)
+      const unresolved = hist.find((h) => !h.is_resolved)
+      setActiveFlag(unresolved || fn?.active_flag || null)
     } catch (err) {
-      toast.error(err.response?.data?.detail || err.message || 'Failed to regenerate')
+      const msg = err.message || 'Regeneration failed'
+      // LLM key not configured is a known state — show helpful message
+      if (msg.toLowerCase().includes('api key') || msg.toLowerCase().includes('not configured') || msg.toLowerCase().includes('llm')) {
+        toast.error('LLM API key not configured. Use "Resolve Flag" to manually clear the stale state, then approve.')
+      } else {
+        toast.error(msg)
+      }
+      // Even on error, refresh history so the Resolve Flag button stays visible
+      try {
+        await refetch()
+        const hist = await StalenessService.getHistory(functionId)
+        setHistory(hist)
+        const unresolved = hist.find((h) => !h.is_resolved)
+        if (unresolved) setActiveFlag(unresolved)
+      } catch (_) { /* ignore secondary refresh error */ }
     } finally {
       setActionLoading(false)
     }
@@ -85,16 +114,21 @@ export default function FunctionDetail() {
 
   const handleResolveFlag = async (e) => {
     e.preventDefault()
-    if (!fn.active_flag?.id) return
+    const flagId = activeFlag?.id || fn?.active_flag?.id
+    if (!flagId) {
+      toast.error('No active staleness flag found to resolve')
+      return
+    }
     setActionLoading(true)
     try {
-      await StalenessService.resolve(fn.active_flag.id, justification)
-      toast.success('Staleness flag resolved')
+      await StalenessService.resolve(flagId, justification)
+      toast.success('Staleness flag resolved ✅ — you can now approve the documentation')
       setShowResolveModal(false)
       setJustification('')
       await refetch()
       const hist = await StalenessService.getHistory(functionId)
       setHistory(hist)
+      setActiveFlag(null)
     } catch (err) {
       toast.error(err.response?.data?.detail || err.message || 'Failed to resolve flag')
     } finally {
@@ -104,20 +138,25 @@ export default function FunctionDetail() {
 
   const handleOverrideFlag = async (e) => {
     e.preventDefault()
-    if (!fn.active_flag?.id) return
+    const flagId = activeFlag?.id || fn?.active_flag?.id
+    if (!flagId) {
+      toast.error('No active staleness flag found to override')
+      return
+    }
     if (!justification || justification.length < 5) {
       toast.error('Override requires justification (at least 5 characters)')
       return
     }
     setActionLoading(true)
     try {
-      await StalenessService.override(fn.active_flag.id, justification)
-      toast.success('Staleness gate overridden (marked APPROVED)')
+      await StalenessService.override(flagId, justification)
+      toast.success('Staleness gate overridden — documentation marked APPROVED ✅')
       setShowOverrideModal(false)
       setJustification('')
       await refetch()
       const hist = await StalenessService.getHistory(functionId)
       setHistory(hist)
+      setActiveFlag(null)
     } catch (err) {
       toast.error(err.response?.data?.detail || err.message || 'Failed to override flag')
     } finally {
@@ -170,7 +209,9 @@ export default function FunctionDetail() {
     )
   }
 
-  const isStale = fn.is_stale || fn.status === 'STALE'
+  // A function is stale if the API says so OR if there is an unresolved staleness flag in history
+  const isStale = fn.is_stale || fn.status === 'STALE' || !!activeFlag
+  const hasActiveFlag = !!(activeFlag?.id || fn?.active_flag?.id)
   const isPrivileged = user?.role === 'TECH_LEAD' || user?.role === 'ADMIN'
 
   const tocItems = [
@@ -262,12 +303,13 @@ export default function FunctionDetail() {
               {isStale ? 'Regenerate Stale Doc' : 'Regenerate'}
             </button>
 
-            {isStale && fn.active_flag && (
+            {/* Always show Resolve Flag when STALE */}
+            {isStale && (
               <>
                 <button
                   onClick={() => setShowResolveModal(true)}
                   disabled={actionLoading}
-                  className="flex items-center gap-1 px-3 py-2 bg-gray-800 hover:bg-gray-700 text-gray-200 text-xs font-medium rounded-lg border border-gray-700 transition-colors"
+                  className="flex items-center gap-1 px-3 py-2 bg-emerald-900/40 hover:bg-emerald-800/60 text-emerald-300 text-xs font-semibold rounded-lg border border-emerald-700/60 transition-colors"
                 >
                   <Check className="w-3.5 h-3.5" /> Resolve Flag
                 </button>
@@ -286,11 +328,11 @@ export default function FunctionDetail() {
             <button
               onClick={handleApprove}
               disabled={actionLoading || fn.status === 'APPROVED' || isStale}
-              title={isStale ? 'Documentation is stale; regenerate or override first' : 'Approve documentation'}
+              title={isStale ? 'Resolve the staleness flag first, then approve' : 'Approve documentation'}
               className="flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              {fn.status === 'APPROVED' ? 'Approved' : 'Approve Documentation'}
+              {fn.status === 'APPROVED' ? 'Approved ✓' : 'Approve Documentation'}
             </button>
 
             <button
@@ -311,17 +353,43 @@ export default function FunctionDetail() {
         <div className="bg-amber-950/30 border border-amber-800/60 rounded-xl p-5">
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-amber-400 mt-0.5 shrink-0" />
-            <div className="space-y-1">
+            <div className="space-y-2 flex-1">
               <h4 className="text-sm font-semibold text-amber-300">
-                Documentation is Stale (Code Signature Changed)
+                ⚠️ Documentation is Stale — Action Required
               </h4>
               <p className="text-xs text-amber-200/80">
-                The AST parser detected a semantically meaningful change to this function&apos;s signature since the last documentation generation. This document cannot be published as verified until it is regenerated or reviewed.
+                The AST parser detected a change to this function since the last documentation generation.
+                Choose one of the actions above to proceed:
               </p>
-              {fn.change_description && (
-                <div className="text-xs font-mono text-amber-300 bg-amber-950/60 border border-amber-800/40 rounded px-2.5 py-1.5 mt-2">
+              <div className="flex flex-wrap gap-2 text-xs mt-1">
+                <span className="bg-amber-800/40 text-amber-200 px-2 py-1 rounded border border-amber-700/40">
+                  🔄 <strong>Regenerate</strong> — Re-run AI doc generation (requires LLM API key)
+                </span>
+                <span className="bg-emerald-900/40 text-emerald-200 px-2 py-1 rounded border border-emerald-700/40">
+                  ✅ <strong>Resolve Flag</strong> — Manually mark as reviewed (no LLM needed)
+                </span>
+                {isPrivileged && (
+                  <span className="bg-indigo-900/40 text-indigo-200 px-2 py-1 rounded border border-indigo-700/40">
+                    🛡️ <strong>Override Gate</strong> — Admin/Tech Lead force-approve
+                  </span>
+                )}
+              </div>
+              {(activeFlag?.change_description || fn.change_description) && (
+                <div className="text-xs font-mono text-amber-300 bg-amber-950/60 border border-amber-800/40 rounded px-2.5 py-1.5 mt-1">
                   <span className="font-semibold text-amber-400">Detected change: </span>
-                  {fn.change_description}
+                  {activeFlag?.change_description || fn.change_description}
+                </div>
+              )}
+              {(activeFlag?.old_signature || fn.active_flag?.old_signature) && (
+                <div className="grid grid-cols-2 gap-2 text-xs font-mono mt-1">
+                  <div className="bg-rose-950/30 border border-rose-800/30 rounded p-2">
+                    <div className="text-rose-400 font-semibold mb-1">Old signature:</div>
+                    <div className="text-rose-200/80">{activeFlag?.old_signature || fn.active_flag?.old_signature}</div>
+                  </div>
+                  <div className="bg-emerald-950/30 border border-emerald-800/30 rounded p-2">
+                    <div className="text-emerald-400 font-semibold mb-1">New signature:</div>
+                    <div className="text-emerald-200/80">{activeFlag?.new_signature || fn.active_flag?.new_signature}</div>
+                  </div>
                 </div>
               )}
             </div>

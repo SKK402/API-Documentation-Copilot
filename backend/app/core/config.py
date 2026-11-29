@@ -12,8 +12,9 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     ANTHROPIC_API_KEY: Optional[str] = None
     OPENAI_API_KEY: Optional[str] = None
-    LLM_PROVIDER: str = "anthropic"
-    LLM_MODEL: str = "claude-3-5-sonnet-20241022"
+    GEMINI_API_KEY: Optional[str] = None
+    LLM_PROVIDER: str = "gemini"
+    LLM_MODEL: str = "gemini-3.8-flash"
     LLM_TIMEOUT_SECONDS: float = 10.0
     LLM_MAX_RETRIES: int = 3
     LLM_TEMPERATURE: float = 0.0
@@ -34,7 +35,16 @@ class Settings(BaseSettings):
     MAX_REPO_SIZE_MB: int = 500
     TEMP_WORKSPACE_DIR: str = "/tmp/api_copilot_workspaces"
     RATE_LIMIT_PER_MINUTE: int = 60
-    CORS_ORIGINS: List[str] = ["http://localhost:3000", "http://localhost:5173", "http://localhost:80"]
+    CORS_ORIGINS: List[str] = [
+        "http://localhost",
+        "http://localhost:80",
+        "http://localhost:3000",
+        "http://localhost:5173",
+        "http://localhost:8000",
+        "http://127.0.0.1",
+        "http://127.0.0.1:3000",
+        "http://127.0.0.1:8000",
+    ]
     LOG_LEVEL: str = "INFO"
     ENVIRONMENT: str = "development"
     FERNET_KEY: Optional[str] = None
@@ -62,6 +72,12 @@ class Settings(BaseSettings):
                 status_map["llm_provider"] = "openai (KEY MISSING)"
             else:
                 status_map["llm_provider"] = "openai (CONFIGURED)"
+        elif self.LLM_PROVIDER in ("gemini", "google", "google-gemini"):
+            if not self.GEMINI_API_KEY:
+                issues.append("GEMINI_API_KEY is not configured. Live Gemini generation is unavailable.")
+                status_map["llm_provider"] = f"gemini/{self.LLM_MODEL} (KEY MISSING)"
+            else:
+                status_map["llm_provider"] = f"gemini/{self.LLM_MODEL} (CONFIGURED)"
         else:
             status_map["llm_provider"] = f"{self.LLM_PROVIDER} (CUSTOM)"
 

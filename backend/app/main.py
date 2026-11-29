@@ -63,7 +63,16 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(RequestObservabilityMiddleware)
 
 # Configure CORS
-origins = settings.CORS_ORIGINS or ["http://localhost:3000", "http://localhost:5173", "http://localhost:80"]
+origins = settings.CORS_ORIGINS or [
+    "http://localhost",
+    "http://localhost:80",
+    "http://localhost:3000",
+    "http://localhost:5173",
+    "http://localhost:8000",
+    "http://127.0.0.1",
+    "http://127.0.0.1:3000",
+    "http://127.0.0.1:8000",
+]
 
 app.add_middleware(
     CORSMiddleware,

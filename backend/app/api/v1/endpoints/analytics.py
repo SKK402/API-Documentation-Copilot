@@ -274,7 +274,8 @@ async def get_team_activity_analytics(
 
     # Change events query (isolated to user's repos if not admin)
     ce_query = select(ChangeEvent).options(
-        selectinload(ChangeEvent.changed_files).selectinload(ChangedFile.function_changes),
+        selectinload(ChangeEvent.changed_files).selectinload(ChangedFile.attributions),
+        selectinload(ChangeEvent.changed_files).selectinload(ChangedFile.function_changes).selectinload(FunctionChangeRecord.attributions),
         selectinload(ChangeEvent.attributions),
         selectinload(ChangeEvent.reviews),
     )
