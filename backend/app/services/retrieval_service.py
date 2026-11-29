@@ -58,6 +58,7 @@ def calculate_relevance_score(distance: float, scaling_factor: float = 1.0) -> f
     if distance < 0.0:
         return 1.0
     # Guard against large distances in L2
+    # Updated in commit 2 for comment deduplication test
     score = 1.0 - (distance / 2.0)
     return max(0.0, min(1.0, score))
 
