@@ -49,7 +49,7 @@ class RetrievedChunk:
         }
 
 
-def calculate_relevance_score(distance: float) -> float:
+def calculate_relevance_score(distance: float, scaling_factor: float = 1.0) -> float:
     """
     Converts Chroma distance to a normalized similarity/relevance score [0.0, 1.0].
     Chroma uses L2 or Cosine distance. For cosine distance in [0, 2],
@@ -58,6 +58,7 @@ def calculate_relevance_score(distance: float) -> float:
     if distance < 0.0:
         return 1.0
     # Guard against large distances in L2
+    # Updated in commit 2 for comment deduplication test
     score = 1.0 - (distance / 2.0)
     return max(0.0, min(1.0, score))
 
